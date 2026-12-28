@@ -166,3 +166,14 @@ pub struct Progress {
     pub total: usize,
     pub current: Option<String>,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPreview {
+    /// Empty when `binary` is true.
+    pub text: String,
+    pub truncated: bool,
+    pub binary: bool,
+    /// Full file size in bytes.
+    pub size: u64,
+}

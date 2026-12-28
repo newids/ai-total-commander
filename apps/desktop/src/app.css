@@ -1,0 +1,134 @@
+:root {
+  color-scheme: light;
+  --bg: #e9ecef;
+  --panel: #ffffff;
+  --raised: #f5f6f8;
+  --line: #cdd3da;
+  --field-line: #7d8894;
+  --text: #1a1f25;
+  --dim: #56616d;
+  --accent: #1c5d99;
+  --accent-text: #ffffff;
+  --cursor: #dbe8f4;
+  --selected: #fbeee4;
+  --selected-text: #98380a;
+  --ok: #1f6b3a;
+  --warn: #875400;
+  --bad: #b3261e;
+  --shade: rgb(20 26 33 / 26%);
+  --row: 23px;
+  --font: 'Segoe UI', 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, sans-serif;
+  --mono: 'Cascadia Mono', Consolas, Menlo, 'D2Coding', 'Malgun Gothic', 'Apple SD Gothic Neo', monospace;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #121518;
+  --panel: #1a1e22;
+  --raised: #22272c;
+  --line: #333a41;
+  --field-line: #76818d;
+  --text: #d8dde3;
+  --dim: #98a3ae;
+  --accent: #7ab0e0;
+  --accent-text: #10202f;
+  --cursor: #26384a;
+  --selected: #33291f;
+  --selected-text: #efa970;
+  --ok: #7cc795;
+  --warn: #e0b060;
+  --bad: #f19088;
+  --shade: rgb(0 0 0 / 40%);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.4 var(--font);
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.btn {
+  min-height: 28px;
+  padding: 3px 14px;
+  border: 1px solid var(--field-line);
+  border-radius: 4px;
+  background: var(--raised);
+  white-space: nowrap;
+}
+.btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.btn:disabled {
+  opacity: 0.5;
+}
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--dim);
+}
+.icon-btn:hover {
+  background: var(--cursor);
+  color: var(--text);
+}
+.field {
+  width: 100%;
+  height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--field-line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.dim {
+  color: var(--dim);
+}
+.bad {
+  color: var(--bad);
+}
+.cut {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
