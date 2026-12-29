@@ -25,6 +25,12 @@ where
 
 #[tauri::command]
 fn home_dir() -> String {
+    // Measurement only: lets the GPUI bake-off open both apps on the same folder.
+    if let Ok(dir) = std::env::var("CMDR_BENCH_START_DIR") {
+        if std::path::Path::new(&dir).is_dir() {
+            return dir;
+        }
+    }
     cmdr_core::home_dir()
 }
 
