@@ -981,3 +981,23 @@ fn lists_100k_entries_quickly() {
     eprintln!("listed {count} entries in {:?}", start.elapsed());
     assert_eq!(count, 100_000);
 }
+
+#[test]
+fn undo_keeps_a_copy_that_was_edited_afterwards() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "one");
+    fx.write("b.txt", "two");
+    let done = fx.run(&fx.ai(vec![
+        fx.op(OpKind::Copy, "a.txt", "a-copy.txt"),
+        fx.op(OpKind::Copy, "b.txt", "b-copy.txt"),
+    ]));
+    assert_eq!(statuses(&done), [OpStatus::Done, OpStatus::Done]);
+    fx.write("a-copy.txt", "edited after the copy");
+
+    let undone = fx.undo(&done);
+    // Undo runs last operation first.
+    assert_eq!(statuses(&undone), [OpStatus::Done, OpStatus::Skipped]);
+    assert!(message(&undone, 1).starts_with("changed"));
+    assert!(!fx.has("b-copy.txt"));
+    assert_eq!(fx.read("a-copy.txt"), "edited after the copy");
+}

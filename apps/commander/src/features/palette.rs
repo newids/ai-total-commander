@@ -1,40 +1,54 @@
 //! Command palette (PaletteDialog.svelte).
-use gpui::{AnyElement, App, Context, DismissEvent, EventEmitter, FocusHandle, Window, div, prelude::*};
+use gpui::{Context, Window};
 
 use crate::app::Commander;
-use crate::commands::Command;
-use crate::i18n::{pick, t};
-use crate::ui::modal::{Frame, Modal};
-use crate::ui::widgets::{Kind, Press, button};
+use crate::commands::{Command, search};
+use crate::i18n::t;
+use crate::ui::picker::{PickItem, Picker};
 
 pub const COMMANDS: &[Command] = &[Command::new("app.palette", ("명령 팔레트", "Command palette"), &["Ctrl+Shift+P"], open).safe()];
 
 fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
-    app.open_modal(window, cx, |_, cx| PaletteDialog { close: cx.focus_handle() });
+    app.open_modal(window, cx, |window, cx| {
+        // Commands that are not allowed now are listed too; running one says why.
+        let run = |id: &str, app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>| {
+            app.run(id, window, cx);
+        };
+        Picker::new(t("palette.title"), "palette.placeholder", items, run, window, cx)
+    });
 }
 
-/// Placeholder.
-struct PaletteDialog {
-    close: FocusHandle,
+fn items(query: &str) -> Vec<PickItem> {
+    let item = |c: &Command| PickItem { id: c.id.into(), label: c.label().into(), hint: c.shortcut().into() };
+    search(query, false).into_iter().map(item).collect()
 }
 
-impl EventEmitter<DismissEvent> for PaletteDialog {}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Modal for PaletteDialog {
-    fn frame(&self, _: &App) -> Frame {
-        Frame::new(t("palette.title"))
+    fn first(query: &str) -> String {
+        items(query).first().map(|item| item.id.clone()).unwrap_or_default()
     }
 
-    fn stops(&self, _: &App) -> Vec<FocusHandle> {
-        vec![self.close.clone()]
+    #[test]
+    fn lists_commands_with_their_keys() {
+        let all = items("");
+        let hint = |id: &str| all.iter().find(|item| item.id == id).map(|item| item.hint.to_string());
+        assert_eq!(hint("file.mkdir").as_deref(), Some("F7"));
+        assert_eq!(hint("file.trash").as_deref(), Some("F8 / Del"));
+        assert_eq!(hint("view.themeDark").as_deref(), Some(""));
+        assert_eq!(hint("cursor.up"), None);
+        assert_eq!(hint("dev.aiDemo"), None);
     }
 
-    fn body(&mut self, _: &mut Window, _: &mut Context<Self>) -> AnyElement {
-        div().child(pick("아직 준비 중입니다", "Not ready yet")).into_any_element()
-    }
-
-    fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let close = cx.listener(|_, _: &Press, _, cx| cx.emit(DismissEvent));
-        Some(button("close", t("btn.close"), Kind::Primary, false, &self.close, close).into_any_element())
+    #[test]
+    fn finds_by_both_languages_and_key() {
+        assert_eq!(first("새 폴더"), "file.mkdir");
+        assert_eq!(first("새폴"), "file.mkdir");
+        assert_eq!(first("new folder"), "file.mkdir");
+        assert_eq!(first("ctrl+shift+p"), "app.palette");
+        assert_eq!(first("demo"), "dev.aiDemo");
+        assert!(items("없는 명령").is_empty());
     }
 }

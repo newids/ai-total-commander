@@ -75,6 +75,8 @@ pub struct DoneOp {
     pub source: Option<PathBuf>,
     pub target: Option<PathBuf>,
     pub inverse: Option<Inverse>,
+    /// Size and mtime of the source file when the operation was recorded; `None` for folders and links.
+    pub source_stat: Option<(u64, i64)>,
 }
 
 pub struct Journal {
@@ -260,7 +262,7 @@ impl Journal {
     pub fn done_ops(&self, batch: &str) -> Result<Vec<DoneOp>, CoreError> {
         let db = self.db();
         let mut query = db.prepare(
-            "SELECT seq, op_id, source, target, inverse FROM ops
+            "SELECT seq, op_id, source, target, inverse, size, mtime_ns FROM ops
              WHERE batch_id = ?1 AND status = 'done' ORDER BY seq DESC",
         )?;
         let rows = query.query_map([batch], |row| {
@@ -276,6 +278,10 @@ impl Journal {
                 inverse: row
                     .get::<_, Option<String>>(4)?
                     .and_then(|json| serde_json::from_str(&json).ok()),
+                source_stat: row
+                    .get::<_, Option<i64>>(5)?
+                    .zip(row.get::<_, Option<i64>>(6)?)
+                    .map(|(size, mtime)| (u64::try_from(size).unwrap_or(0), mtime)),
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

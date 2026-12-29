@@ -366,7 +366,7 @@ impl Commander {
     }
 
     /// Puts the cursor of the active pane on an entry, if it is there.
-    #[allow(dead_code, reason = "for features")]
+    #[allow(dead_code, reason = "extension point for features")]
     pub fn cursor_to(&mut self, name: &str, cx: &mut Context<Self>) {
         let tab = self.tab_mut();
         tab.cursor_to(Some(name), tab.cursor);

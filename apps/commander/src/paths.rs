@@ -140,7 +140,6 @@ pub fn resolve_path(base: &str, input: &str, home: &str) -> String {
 }
 
 /// Windows rules everywhere: a name valid there is valid on macOS and Linux too.
-#[allow(dead_code, reason = "for features")]
 pub fn is_valid_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
     let numbered = |prefix| {

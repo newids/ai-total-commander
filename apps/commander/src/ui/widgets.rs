@@ -90,7 +90,6 @@ pub fn button(
         })
 }
 
-#[allow(dead_code, reason = "for features")]
 pub fn checkbox(
     id: &'static str,
     label: impl Into<SharedString>,

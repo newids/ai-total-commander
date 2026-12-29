@@ -384,6 +384,18 @@ impl Engine {
                 if !fsops::occupied(copy) {
                     return Outcome::skipped("source_missing", copy.display());
                 }
+                // A file copy keeps the source's size and mtime. If either differs, somebody has
+                // worked on the copy since, and taking it back would throw that work away.
+                if let (Some((size, mtime)), Ok(now)) = (op.source_stat, fsops::stat(copy)) {
+                    // Two seconds: FAT-family volumes round the time they store.
+                    const SLACK_NS: i64 = 2_000_000_000;
+                    let edited = now.kind == Kind::File
+                        && (now.size != size
+                            || now.mtime_ns.is_none_or(|m| (m - mtime).abs() > SLACK_NS));
+                    if edited {
+                        return Outcome::skipped("changed", copy.display());
+                    }
+                }
                 self.trash.trash(copy)
             }
             (Action::RemoveDir, _, Some(dir)) => match fsops::stat(dir) {

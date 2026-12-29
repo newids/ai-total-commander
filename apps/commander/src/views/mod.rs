@@ -20,7 +20,6 @@ pub fn ui_font() -> Font {
 }
 
 /// Same families as --mono in app.css, for file contents.
-#[allow(dead_code, reason = "for features")]
 pub fn mono_font() -> Font {
     Font {
         fallbacks: Some(FontFallbacks::from_fonts(vec!["Consolas".into(), "Malgun Gothic".into()])),

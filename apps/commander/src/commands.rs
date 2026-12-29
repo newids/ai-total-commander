@@ -211,7 +211,7 @@ static ALL: LazyLock<Vec<&Command>> = LazyLock::new(|| {
     groups.into_iter().flatten().collect()
 });
 
-#[allow(dead_code, reason = "for features")]
+#[allow(dead_code, reason = "extension point for features")]
 pub fn all() -> &'static [&'static Command] {
     &ALL
 }
