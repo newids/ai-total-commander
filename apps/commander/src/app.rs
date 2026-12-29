@@ -1,0 +1,725 @@
+//! The application state and what commands, views, dialogs and features can do with it
+//! (app.svelte.ts). Running plans is in `flow.rs`, dialogs are in `ui/modal.rs`.
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cmdr_core::{Engine, Entry, home_dir, list_dir, roots};
+use gpui::{
+    App, Context, Entity, FocusHandle, Global, KeyDownEvent, Pixels, Subscription, Task, Window,
+    prelude::*, px,
+};
+
+use crate::commands::{self, by_chord};
+use crate::i18n::{self, Lang, t, tf};
+use crate::keymap::chord_of;
+use crate::matching::fuzzy;
+use crate::paths::{basename, dirname, resolve_path, split_ext};
+use crate::sort::{SortKey, sort_entries};
+use crate::state::preview::PlanPreview;
+use crate::state::saved::{Saved, SavedPane, SavedTab, Widths};
+use crate::state::tab::{Load, Message, Pane, Tab};
+use crate::theme::{self, Theme};
+use crate::ui::input::{InputChanged, TextInput};
+use crate::ui::modal::OpenModal;
+use crate::ui::picker::{PickItem, Picker};
+
+/// 0 is left, 1 is right.
+pub type Side = usize;
+
+/// Something to do later with the app.
+pub type Continuation = Box<dyn FnOnce(&mut Commander, &mut Window, &mut Context<Commander>)>;
+
+/// A text field that is there only while it is used. Losing the focus ends it.
+pub struct Editing {
+    pub side: Side,
+    pub input: Entity<TextInput>,
+    _blur: Subscription,
+}
+
+pub struct Commander {
+    pub panes: [Pane; 2],
+    pub active: Side,
+    /// Takes the place of one pane while it is open.
+    pub preview: Option<PlanPreview>,
+    /// A plan is being checked or run; commands are ignored.
+    pub busy: bool,
+    /// Bottom to top. See [`Commander::open_modal`].
+    pub modals: Vec<OpenModal>,
+    pub widths: Widths,
+    pub theme: Theme,
+    pub home: String,
+    /// The keyboard focus of the file lists. Being text fields, they accept input-method text from
+    /// the first letter on.
+    pub list_inputs: [Entity<TextInput>; 2],
+    pub cmdline: Entity<TextInput>,
+    pub path_edit: Option<Editing>,
+    pub renaming: Option<(Entry, Editing)>,
+    /// The rows of the plan preview, then the buttons below them.
+    pub plan_focus: [FocusHandle; 5],
+    /// The column being resized, and its width plus the mouse position when that began.
+    pub resizing: Option<(SortKey, Pixels)>,
+    /// Where a Shift+click range starts.
+    pub anchor: usize,
+    engine: Option<Arc<Engine>>,
+    data_dir: PathBuf,
+    saved: Saved,
+    save_later: Task<()>,
+    window_size: Option<(f32, f32)>,
+    next_tab: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+struct AppHandle(Entity<Commander>);
+
+impl Global for AppHandle {}
+
+impl Commander {
+    /// The app, for dialogs. `Commander::handle(cx).update(cx, |app, cx| ...)` works in every event
+    /// handler and in `body`/`footer`, but not in the closure given to `open_modal`.
+    pub fn handle(cx: &App) -> Entity<Self> {
+        cx.global::<AppHandle>().0.clone()
+    }
+
+    pub fn new(
+        data_dir: PathBuf,
+        saved: Saved,
+        start: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.set_global(AppHandle(cx.entity()));
+        i18n::set_lang(saved.lang);
+        theme::apply(saved.theme, window.appearance());
+
+        let home = home_dir();
+        let active = saved.active.min(1);
+        let mut next_tab = 0;
+        let mut pane = |side: Side| {
+            let old = saved.panes.get(side).filter(|p| !p.tabs.is_empty()).cloned();
+            let first = SavedTab { path: home.clone(), sort_key: SortKey::Name, sort_asc: true };
+            let mut old = old.unwrap_or(SavedPane { index: 0, tabs: vec![first] });
+            old.index = old.index.min(old.tabs.len() - 1);
+            if let Some(start) = start.as_ref().filter(|_| side == active) {
+                old.tabs[old.index].path = start.clone();
+            }
+            let tabs = old.tabs.into_iter().map(|tab| {
+                next_tab += 1;
+                Tab::new(next_tab, tab.path, tab.sort_key, tab.sort_asc)
+            });
+            Pane::new(tabs.collect(), old.index)
+        };
+        let mut panes = [pane(0), pane(1)];
+
+        let engine = match Engine::open(&data_dir) {
+            Ok(engine) => Some(Arc::new(engine)),
+            Err(e) => {
+                panes[active].message = Some(Message { text: journal_error(&e.to_string()), bad: true });
+                None
+            }
+        };
+
+        let list_inputs = [0, 1].map(|_| cx.new(|cx| TextInput::new("list.filter", "", window, cx)));
+        let mut subscriptions: Vec<_> = [0, 1]
+            .into_iter()
+            .map(|side| {
+                cx.subscribe_in(&list_inputs[side], window, move |this, _, _: &InputChanged, window, cx| {
+                    this.filter_typed(side, window, cx);
+                })
+            })
+            .collect();
+        subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
+            this.set_theme(this.theme, window, cx);
+        }));
+        subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
+            let size = window.window_bounds().get_bounds().size;
+            this.window_size = Some((size.width.into(), size.height.into()));
+            this.save_soon(cx);
+        }));
+        subscriptions.push(cx.observe_self(|this, cx| this.save_soon(cx)));
+        subscriptions.push(cx.on_app_quit(|this, _| {
+            this.snapshot().store(&this.data_dir);
+            async {}
+        }));
+
+        let mut this = Self {
+            panes,
+            active,
+            preview: None,
+            busy: false,
+            modals: Vec::new(),
+            widths: saved.widths,
+            theme: saved.theme,
+            home,
+            list_inputs,
+            cmdline: cx.new(|cx| TextInput::new("cmdline.label", "cmdline.placeholder", window, cx)),
+            path_edit: None,
+            renaming: None,
+            plan_focus: std::array::from_fn(|_| cx.focus_handle()),
+            resizing: None,
+            anchor: 0,
+            engine,
+            data_dir,
+            window_size: saved.window,
+            saved,
+            save_later: Task::ready(()),
+            next_tab,
+            _subscriptions: subscriptions,
+        };
+        this.focus_main(window, cx);
+        for side in [0, 1] {
+            let first = this.refresh(side, None, cx);
+            cx.spawn(async move |this, cx| {
+                first.await;
+                this.update(cx, |this, cx| {
+                    if this.panes[side].tab().listing.is_none() {
+                        this.load(side, this.home.clone(), None, cx).detach();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        this
+    }
+
+    // ---- settings ----
+
+    fn snapshot(&self) -> Saved {
+        let tab = |t: &Tab| SavedTab { path: t.path.clone(), sort_key: t.sort_key, sort_asc: t.sort_asc };
+        let pane = |p: &Pane| SavedPane { index: p.index, tabs: p.tabs.iter().map(tab).collect() };
+        Saved {
+            lang: i18n::lang(),
+            theme: self.theme,
+            widths: self.widths,
+            active: self.active,
+            panes: self.panes.iter().map(pane).collect(),
+            window: self.window_size,
+        }
+    }
+
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        let now = self.snapshot();
+        if now == self.saved {
+            return;
+        }
+        self.saved = now;
+        self.save_later = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            this.update(cx, |this, _| this.saved.store(&this.data_dir)).ok();
+        });
+    }
+
+    pub fn set_theme(&mut self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme = theme;
+        theme::apply(theme, window.appearance());
+        cx.notify();
+    }
+
+    pub fn switch_language(&mut self, cx: &mut Context<Self>) {
+        i18n::set_lang(if i18n::lang() == Lang::Ko { Lang::En } else { Lang::Ko });
+        cx.notify();
+    }
+
+    // ---- panes ----
+
+    pub fn other(&self) -> Side {
+        1 - self.active
+    }
+
+    /// The active pane.
+    pub fn pane(&self) -> &Pane {
+        &self.panes[self.active]
+    }
+
+    /// The shown tab of the active pane.
+    pub fn tab(&self) -> &Tab {
+        self.pane().tab()
+    }
+
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        self.panes[self.active].tab_mut()
+    }
+
+    /// The journal and everything that changes files. None when the journal could not be opened.
+    pub fn engine(&self) -> Option<Arc<Engine>> {
+        self.engine.clone()
+    }
+
+    /// Shows a message in the status line of the active pane.
+    pub fn say(&mut self, text: impl Into<String>, bad: bool, cx: &mut Context<Self>) {
+        self.panes[self.active].message = Some(Message { text: text.into(), bad });
+        cx.notify();
+    }
+
+    /// Makes a pane active and focuses it.
+    pub fn activate(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.as_ref().is_some_and(|p| p.side == side) {
+            return;
+        }
+        self.active = side;
+        self.focus_main(window, cx);
+        cx.notify();
+    }
+
+    /// Focuses the file list, or the plan while one is being previewed.
+    pub fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modals.is_empty() {
+            self.main_focus(cx).focus(window, cx);
+        }
+    }
+
+    fn main_focus(&self, cx: &App) -> FocusHandle {
+        match self.preview {
+            Some(_) => self.plan_focus[0].clone(),
+            None => self.list_inputs[self.active].read(cx).focus.clone(),
+        }
+    }
+
+    /// Lists a folder in the shown tab. `focus_name` gets the cursor. The task may be detached.
+    pub fn load(
+        &mut self,
+        side: Side,
+        path: String,
+        focus_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Load> {
+        self.load_tab(side, self.panes[side].tab().id, path, focus_name, cx)
+    }
+
+    fn load_tab(
+        &mut self,
+        side: Side,
+        id: u64,
+        path: String,
+        focus_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<Load> {
+        let Some(tab) = self.panes[side].tabs.iter_mut().find(|tab| tab.id == id) else {
+            return Task::ready(Load::Stale);
+        };
+        let seq = tab.begin_load();
+        let order = (tab.sort_key, tab.sort_asc);
+        cx.notify();
+        let listing = cx.background_spawn(async move {
+            let mut listing = list_dir(&path).map_err(|e| e.to_string())?;
+            sort_entries(&mut listing.entries, order.0, order.1);
+            Ok(listing)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = listing.await;
+            this.update(cx, |this, cx| {
+                let Some(tab) = this.panes[side].tabs.iter_mut().find(|tab| tab.id == id) else {
+                    return Load::Stale;
+                };
+                let outcome = tab.finish_load(seq, result, order, focus_name.as_deref());
+                this.sync_filter(side, cx);
+                cx.notify();
+                outcome
+            })
+            .unwrap_or(Load::Stale)
+        })
+    }
+
+    /// Reloads the shown tab. When the folder itself is gone, climbs to the nearest one that opens.
+    pub fn refresh(&mut self, side: Side, focus_name: Option<String>, cx: &mut Context<Self>) -> Task<()> {
+        let tab = self.panes[side].tab();
+        let (id, mut path) = (tab.id, tab.path.clone());
+        let first = self.load_tab(side, id, path.clone(), focus_name, cx);
+        cx.spawn(async move |this, cx| {
+            let mut outcome = first.await;
+            if outcome != Load::Failed {
+                return;
+            }
+            let find = |this: &Self| this.panes[side].tabs.iter().position(|tab| tab.id == id);
+            let error = this.update(cx, |this, _| find(this).and_then(|at| this.panes[side].tabs[at].error.clone()));
+            while outcome == Load::Failed
+                && let Some(up) = dirname(&path).map(Into::into)
+            {
+                path = up;
+                let Ok(next) = this.update(cx, |this, cx| this.load_tab(side, id, path.clone(), None, cx)) else {
+                    return;
+                };
+                outcome = next.await;
+            }
+            if outcome != Load::Stale {
+                this.update(cx, |this, cx| {
+                    if let (Some(at), Ok(error)) = (find(this), error) {
+                        this.panes[side].tabs[at].error = error;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+    }
+
+    /// Reloads both panes. `focus_name` gets the cursor in the active one.
+    pub fn refresh_all(&mut self, focus_name: Option<String>, cx: &mut Context<Self>) -> Task<()> {
+        let active = self.active;
+        let here = self.refresh(active, focus_name, cx);
+        let there = self.refresh(1 - active, None, cx);
+        cx.spawn(async move |_, _| {
+            here.await;
+            there.await;
+        })
+    }
+
+    /// Puts the cursor of the active pane on an entry, if it is there.
+    #[allow(dead_code, reason = "for features")]
+    pub fn cursor_to(&mut self, name: &str, cx: &mut Context<Self>) {
+        let tab = self.tab_mut();
+        tab.cursor_to(Some(name), tab.cursor);
+        cx.notify();
+    }
+
+    pub fn up(&mut self, cx: &mut Context<Self>) {
+        let Some(listing) = &self.tab().listing else { return };
+        let Some(parent) = listing.parent.clone() else { return };
+        let from = basename(&listing.path).to_string();
+        self.load(self.active, parent, Some(from), cx).detach();
+    }
+
+    /// Goes into the folder under the cursor, or opens the file with the default app.
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.tab().current().cloned() else {
+            if self.tab().has_up() {
+                self.up(cx);
+            }
+            return;
+        };
+        if e.is_dir {
+            return self.load(self.active, e.path, None, cx).detach();
+        }
+        let open = cx.background_spawn(async move { open_with_default_app(&e.path).map(|()| e.name) });
+        cx.spawn(async move |this, cx| {
+            let result = open.await;
+            this.update(cx, |this, cx| match result {
+                Ok(name) => this.say(tf("msg.opened", &[("name", name.into())]), false, cx),
+                Err(e) => this.say(e, true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Follows a typed path, relative to the active tab.
+    pub fn cd(&mut self, input: &str, cx: &mut Context<Self>) {
+        let input = if input.trim().is_empty() { "~" } else { input };
+        let path = resolve_path(&self.tab().path, input, &self.home);
+        self.load(self.active, path, None, cx).detach();
+    }
+
+    pub fn pick_root(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = side;
+        let found = cx.background_spawn(async { roots() });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = found.await;
+            this.update_in(cx, |this, window, cx| {
+                let title = format!("{}: {}", side_name(side), t("pane.drives"));
+                this.open_modal(window, cx, |window, cx| {
+                    let search = move |query: &str| {
+                        let hits = found.iter().filter(|r| {
+                            query.is_empty() || fuzzy(query, &format!("{} {}", r.label, r.path)).is_some()
+                        });
+                        let item = |r: &cmdr_core::Root| PickItem {
+                            id: r.path.clone(),
+                            label: r.label.clone().into(),
+                            hint: r.path.clone().into(),
+                        };
+                        hits.map(item).collect()
+                    };
+                    let pick = move |path: &str, app: &mut Commander, _: &mut Window, cx: &mut Context<Commander>| {
+                        app.load(side, path.into(), None, cx).detach();
+                    };
+                    Picker::new(title, "", search, pick, window, cx).over(side, 360.)
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- tabs ----
+
+    pub fn show_tab(&mut self, side: Side, index: usize, cx: &mut Context<Self>) {
+        self.panes[side].index = index;
+        self.sync_filter(side, cx);
+        self.refresh(side, None, cx).detach();
+    }
+
+    pub fn new_tab(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.next_tab += 1;
+        let pane = &mut self.panes[side];
+        let old = pane.tab();
+        let tab = Tab::new(self.next_tab, old.path.clone(), old.sort_key, old.sort_asc);
+        let index = pane.index + 1;
+        pane.tabs.insert(index, tab);
+        self.show_tab(side, index, cx);
+    }
+
+    pub fn close_tab(&mut self, side: Side, index: usize, cx: &mut Context<Self>) {
+        if self.panes[side].close(index) {
+            self.show_tab(side, self.panes[side].index, cx);
+        }
+        cx.notify();
+    }
+
+    // ---- quick filter ----
+
+    fn filter_typed(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.list_inputs[side].read(cx).text().to_string();
+        if typed == " " {
+            // Some Korean input methods deliver Space as text instead of a key.
+            self.sync_filter(side, cx);
+            self.run("select.toggle", window, cx);
+        } else if self.preview.is_some() || self.busy {
+            self.sync_filter(side, cx);
+        } else {
+            self.panes[side].tab_mut().set_filter(&typed);
+            cx.notify();
+        }
+    }
+
+    fn sync_filter(&mut self, side: Side, cx: &mut Context<Self>) {
+        let filter = self.panes[side].tab().filter();
+        self.list_inputs[side].update(cx, |input, cx| {
+            if input.text() != filter {
+                input.set_text(filter, filter.len()..filter.len(), cx);
+            }
+        });
+    }
+
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tab().filter().is_empty() {
+            self.tab_mut().set_filter("");
+            self.sync_filter(self.active, cx);
+        } else if self.preview.is_some() {
+            self.cancel_preview(window, cx);
+        }
+    }
+
+    // ---- fields in the panes ----
+
+    pub fn edit_path(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.is_some() {
+            return;
+        }
+        self.active = side;
+        let path = self.panes[side].tab().path.clone();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("pane.path", "", window, cx);
+            input.set_text(&path, 0..path.len(), cx);
+            input
+        });
+        let focus = input.read(cx).focus.clone();
+        let blur = cx.on_blur(&focus, window, |this, _, cx| {
+            this.path_edit = None;
+            cx.notify();
+        });
+        self.path_edit = Some(Editing { side, input, _blur: blur });
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn path_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &self.path_edit else { return };
+        let side = edit.side;
+        match e.keystroke.key.as_str() {
+            "enter" if !e.is_held => {
+                let typed = edit.input.read(cx).text().trim().to_string();
+                self.active = side;
+                if typed.is_empty() {
+                    self.refresh(side, None, cx).detach();
+                } else {
+                    self.cd(&typed, cx);
+                }
+            }
+            "escape" => {}
+            _ => return,
+        }
+        cx.stop_propagation();
+        self.path_edit = None;
+        self.activate(side, window, cx);
+    }
+
+    pub fn start_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.tab().current().cloned() else {
+            return self.say(t("msg.nothing"), false, cx);
+        };
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new("rename.label", "", window, cx);
+            input.set_text(&entry.name, 0..split_ext(&entry.name, entry.is_dir).0.len(), cx);
+            input
+        });
+        let focus = input.read(cx).focus.clone();
+        let blur = cx.on_blur(&focus, window, |this, _, cx| {
+            this.renaming = None;
+            cx.notify();
+        });
+        self.renaming = Some((entry, Editing { side: self.active, input, _blur: blur }));
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn rename_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, edit)) = &self.renaming else { return };
+        let name = match e.keystroke.key.as_str() {
+            "enter" if !e.is_held => Some(edit.input.read(cx).text().trim().to_string()),
+            "escape" | "tab" => None,
+            _ => return,
+        };
+        cx.stop_propagation();
+        let entry = self.renaming.take().map(|(entry, _)| entry);
+        self.focus_main(window, cx);
+        cx.notify();
+        if let (Some(entry), Some(name)) = (entry, name) {
+            self.rename(&entry, name, window, cx);
+        }
+    }
+
+    pub fn cmdline_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.cmdline.read(cx).text().trim().to_string();
+        let run = match e.keystroke.key.as_str() {
+            "enter" if !e.is_held => true,
+            "escape" => false,
+            _ => return,
+        };
+        cx.stop_propagation();
+        if run && typed.is_empty() {
+            return;
+        }
+        let word = typed.split(char::is_whitespace).next().unwrap_or_default();
+        let cd = word.eq_ignore_ascii_case("cd").then(|| typed[word.len()..].trim());
+        // Nothing shows the match before it runs, so no loose matches.
+        let found = commands::search(&typed, true);
+        if run && cd.is_none() && found.is_empty() {
+            return self.say(tf("cmdline.unknown", &[("q", typed.into())]), true, cx);
+        }
+        self.cmdline.update(cx, |input, cx| input.set_text("", 0..0, cx));
+        self.focus_main(window, cx);
+        match cd {
+            _ if !run => {}
+            Some(_) if self.preview.is_some() => self.say(t("plan.busy"), false, cx),
+            Some(path) if !self.busy => self.cd(path, cx),
+            Some(_) => {}
+            None => self.run(found[0].id, window, cx),
+        }
+    }
+
+    // ---- commands ----
+
+    /// Runs a command, unless something else is going on.
+    pub fn run(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(command) = commands::by_id(id) else { return };
+        if self.busy {
+            return;
+        }
+        if self.preview.is_some() && !command.safe {
+            return self.say(t("plan.busy"), false, cx);
+        }
+        if !id.starts_with("cursor.") {
+            self.panes[self.active].message = None;
+        }
+        (command.run)(self, window, cx);
+        cx.notify();
+    }
+
+    /// Sees every key before the focused element. Keys that are not used have to go on: they may
+    /// type a character.
+    pub fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(top) = self.modals.last() {
+            if !top.has_focus(window, cx) {
+                top.last_focus.clone().focus(window, cx);
+            }
+            return;
+        }
+        let list = self.list_inputs[self.active].clone();
+        let in_list = list.read(cx).focus.is_focused(window);
+        if in_list {
+            if list.update(cx, |input, cx| input.end_composition(e, window, cx)) {
+                return cx.stop_propagation();
+            }
+        } else if self.preview.is_some() && self.plan_key(e, window, cx) {
+            return cx.stop_propagation();
+        }
+        let field = |input: &Entity<TextInput>| input.read(cx).focus.is_focused(window);
+        let typing = field(&self.cmdline)
+            || self.path_edit.as_ref().is_some_and(|edit| field(&edit.input))
+            || self.renaming.as_ref().is_some_and(|(_, edit)| field(&edit.input));
+        let chord = chord_of(e);
+        let Some(command) = by_chord(&chord) else {
+            // Nothing that is still shown has the focus: the text belongs to the list.
+            if !in_list && !typing && self.preview.is_none() {
+                self.focus_main(window, cx);
+            }
+            return;
+        };
+        // Other fields keep their own editing keys, Delete included.
+        if !in_list && (typing || self.preview.is_some()) && (command.list || chord == "Delete") {
+            return;
+        }
+        // While filtering, Space and Backspace edit the filter.
+        if in_list && !self.tab().filter().is_empty() && matches!(chord.as_str(), "Space" | "Backspace") {
+            return;
+        }
+        cx.stop_propagation();
+        if !in_list && !typing {
+            self.focus_main(window, cx);
+        }
+        if !e.is_held || command.id.starts_with("cursor.") || command.id.starts_with("select.") {
+            self.run(command.id, window, cx);
+        }
+    }
+
+    /// Drags the edge of a column.
+    pub fn resize_column(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some((key, start)) = self.resizing else { return };
+        let width = f32::from(start - x).clamp(40., 260.);
+        match key {
+            SortKey::Ext => self.widths.ext = width,
+            SortKey::Size => self.widths.size = width,
+            SortKey::Date => self.widths.date = width,
+            SortKey::Name => {}
+        }
+        cx.notify();
+    }
+
+    pub fn start_resize(&mut self, key: SortKey, x: Pixels) {
+        let width = match key {
+            SortKey::Ext => self.widths.ext,
+            SortKey::Size => self.widths.size,
+            _ => self.widths.date,
+        };
+        self.resizing = Some((key, x + px(width)));
+    }
+}
+
+pub fn side_name(side: Side) -> String {
+    t(if side == 0 { "side.left" } else { "side.right" })
+}
+
+pub fn journal_error(detail: &str) -> String {
+    format!("{}: {detail}", t("issue.journal_unavailable"))
+}
+
+#[cfg(windows)]
+fn open_with_default_app(path: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, file) = (wide("open"), wide(path));
+    let none = std::ptr::null();
+    // SAFETY: both strings end in NUL and outlive the call.
+    let code = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), none, none, SW_SHOWNORMAL)
+    };
+    // Anything above 32 means success.
+    if code as usize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error().to_string()) }
+}
+
+#[cfg(not(windows))]
+fn open_with_default_app(path: &str) -> Result<(), String> {
+    let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let status = std::process::Command::new(program).arg(path).status().map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("{program}: {status}")) }
+}

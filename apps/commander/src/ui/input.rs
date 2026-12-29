@@ -1,25 +1,33 @@
-//! A single-line text field with input-method support. The owner draws the box around it and
-//! handles Enter, Escape and Tab, which this leaves to bubble up.
+//! A single-line text field with input-method support. The owner draws the box around it (see
+//! `widgets::field`) and handles Enter, Escape and Tab, which this leaves to bubble up. It emits
+//! [`InputChanged`] when the person edits the text.
 use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, GlobalElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, GlobalElementId,
     InspectorElementId, KeyDownEvent, KeyUpEvent, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ShapedLine, SharedString, Style,
     Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point,
-    prelude::*, px, relative, rgb, rgba, size,
+    prelude::*, px, relative, size,
 };
 
-use crate::edit::{EditBuffer, Move};
-use crate::theme::{ACCENT, DIM, TEXT};
+use super::edit::{EditBuffer, Move};
+use crate::i18n::t;
+use crate::theme::theme;
 
 const CARET_W: Pixels = px(1.);
-const SELECTION: u32 = 0x7ab0e059;
+
+/// Also sent while a syllable is being composed.
+pub struct InputChanged;
+
+impl EventEmitter<InputChanged> for TextInput {}
 
 pub struct TextInput {
     pub focus: FocusHandle,
     buffer: EditBuffer,
+    /// The text of the last [`InputChanged`].
+    told: String,
     label: SharedString,
     placeholder: SharedString,
     /// How far the text is shifted left to keep the caret visible.
@@ -34,8 +42,9 @@ pub struct TextInput {
 }
 
 impl TextInput {
+    /// `label` (for screen readers) and `placeholder` are text keys or plain text.
     pub fn new(
-        label: &'static str,
+        label: impl Into<SharedString>,
         placeholder: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -51,6 +60,7 @@ impl TextInput {
         Self {
             focus,
             buffer: EditBuffer::default(),
+            told: String::new(),
             label: label.into(),
             placeholder: placeholder.into(),
             scroll: px(0.),
@@ -69,7 +79,22 @@ impl TextInput {
     pub fn set_text(&mut self, text: &str, selection: Range<usize>, cx: &mut Context<Self>) {
         self.buffer.set_text(text);
         self.buffer.select(selection);
+        self.told = text.to_string();
         cx.notify();
+    }
+
+    /// The Korean IME commits on Enter and Escape and then passes the key on. That key belonged to
+    /// the composition: it must not submit or close anything, and Escape takes the text back.
+    /// Returns true for such a key. Whoever handles keys before the field has to ask first.
+    pub fn end_composition(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(committed) = self.committed.take() else { return false };
+        match e.keystroke.key.as_str() {
+            "enter" => {}
+            "escape" => self.buffer.insert(Some(committed), ""),
+            _ => return false,
+        }
+        self.changed(window, cx);
+        true
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -77,12 +102,10 @@ impl TextInput {
         if m.alt || m.platform {
             return;
         }
-        // The Korean IME commits on Enter and Escape and then passes the key on. That key belonged to
-        // the composition: it must not submit or close anything, and Escape takes the text back.
-        let committed = self.committed.take();
+        if self.end_composition(e, window, cx) {
+            return cx.stop_propagation();
+        }
         match (m.control, e.keystroke.key.as_str()) {
-            (false, "enter") if committed.is_some() => {}
-            (false, "escape") if committed.is_some() => self.buffer.insert(committed, ""),
             (false, "left") => self.buffer.go(Move::Left, m.shift),
             (false, "right") => self.buffer.go(Move::Right, m.shift),
             (false, "home") => self.buffer.go(Move::Home, m.shift),
@@ -115,8 +138,12 @@ impl TextInput {
         }
     }
 
-    fn changed(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.invalidate_character_coordinates();
+        if self.told != self.buffer.text() {
+            self.told = self.buffer.text().to_string();
+            cx.emit(InputChanged);
+        }
         cx.notify();
     }
 
@@ -148,6 +175,10 @@ impl TextInput {
 }
 
 /// Makes the input method commit what it is composing in the focused window. GPUI has no call for it.
+#[cfg(not(windows))]
+fn commit_composition() {}
+
+#[cfg(windows)]
 fn commit_composition() {
     use windows_sys::Win32::UI::Input::{Ime::*, KeyboardAndMouse::GetFocus};
     // SAFETY: plain Win32 calls; the context is checked and released on the thread that got it.
@@ -255,7 +286,7 @@ impl Render for TextInput {
         div()
             .id("text-input")
             .role(Role::TextInput)
-            .aria_label(self.label.clone())
+            .aria_label(t(&self.label))
             .aria_value(self.text().to_string())
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
@@ -313,8 +344,8 @@ impl Element for TextLine {
         let font_size = style.font_size.to_pixels(window.rem_size());
         self.0.update(cx, |input, _| {
             let empty = input.text().is_empty();
-            let shown = if empty { input.placeholder.clone() } else { input.text().to_string().into() };
-            let color = rgb(if empty { DIM } else { TEXT }).into();
+            let shown: SharedString = if empty { t(&input.placeholder).into() } else { input.text().to_string().into() };
+            let color = if empty { theme().dim } else { theme().text }.into();
             let marked = input.buffer.marked().unwrap_or(0..0);
             let run = |len, underline| TextRun {
                 len,
@@ -377,13 +408,13 @@ impl Element for TextLine {
             if focused && !selection.is_empty() {
                 let from = line.x_for_index(selection.start);
                 let to = line.x_for_index(selection.end);
-                window.paint_quad(fill(bar(from, to - from), rgba(SELECTION)));
+                window.paint_quad(fill(bar(from, to - from), theme().text_selection));
             }
             let height = window.line_height();
             line.paint(origin, height, TextAlign::Left, None, window, cx).ok();
             if focused && selection.is_empty() {
                 let x = if has_text { line.x_for_index(head) } else { px(0.) };
-                window.paint_quad(fill(bar(x, CARET_W), rgb(ACCENT)));
+                window.paint_quad(fill(bar(x, CARET_W), theme().accent));
             }
         });
 

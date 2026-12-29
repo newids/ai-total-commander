@@ -1,0 +1,281 @@
+use cmdr_core::Entry;
+use gpui::{
+    AnyElement, Context, Div, MouseButton, MouseDownEvent, Pixels, Rgba, SharedString, Window, div,
+    prelude::*, px,
+};
+
+use crate::app::{Commander, Side};
+use crate::format::{format_date, format_size};
+use crate::i18n::{t, tf};
+use crate::icons::icon;
+use crate::paths::split_ext;
+use crate::sort::SortKey;
+use crate::theme::theme;
+use crate::ui::list::{ROW, SCROLLBAR_W, virtual_list};
+use crate::ui::widgets::cut;
+
+impl Commander {
+    pub(super) fn render_list(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = theme();
+        let tab = self.panes[side].tab();
+        let empty = tab.listing.is_some() && tab.visible_len() == 0;
+        let note = if tab.filter().is_empty() {
+            t("list.empty")
+        } else {
+            tf("list.noMatch", &[("q", tab.filter().into())])
+        };
+        let this = cx.entity();
+        // The id has the tab in it, because the scroll position belongs to the tab.
+        let rows = virtual_list(("rows", tab.id as usize), tab.count(), &tab.list, move |range, _, cx| {
+            this.update(cx, |this, cx| range.map(|ix| this.render_row(side, ix, cx)).collect())
+        });
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    window.prevent_default();
+                    this.activate(side, window, cx);
+                }),
+            )
+            .child(self.render_head(side, cx))
+            .child(rows)
+            .when(empty, |el| {
+                el.child(div().absolute().top(px(60.)).left(px(24.)).right(px(24.)).text_color(c.dim).child(note))
+            })
+            .child(self.render_filter(side))
+    }
+
+    /// The input is always painted, or it could not have the focus.
+    fn render_filter(&self, side: Side) -> Div {
+        let c = theme();
+        let input = self.list_inputs[side].clone();
+        let shown = !self.panes[side].tab().filter().is_empty();
+        let place = div().absolute().left(px(8.)).bottom(px(8.));
+        if !shown {
+            return place.size(px(1.)).overflow_hidden().opacity(0.).child(input);
+        }
+        place
+            .flex()
+            .items_center()
+            .h(px(28.))
+            .pl(px(8.))
+            .border_1()
+            .border_color(c.accent)
+            .rounded(px(4.))
+            .bg(c.panel)
+            .shadow_md()
+            .child(icon("search", 12., c.text))
+            .child(div().pl(px(6.)).flex_none().text_color(c.dim).child(t("list.filter")))
+            .child(div().flex().w(px(196.)).h_full().child(input))
+    }
+
+    fn render_head(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = theme();
+        let tab = self.panes[side].tab();
+        let columns = [
+            (SortKey::Name, "col.name", 0.),
+            (SortKey::Ext, "col.ext", self.widths.ext),
+            (SortKey::Size, "col.size", self.widths.size),
+            (SortKey::Date, "col.date", self.widths.date),
+        ];
+        let columns = columns.map(|(key, label, width)| {
+            div()
+                .id(label)
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .h_full()
+                .px(px(6.))
+                .map(|el| {
+                    if key == SortKey::Name {
+                        el.flex_1().min_w_0()
+                    } else {
+                        el.flex_none().w(px(width)).border_l_1().border_color(c.line)
+                    }
+                })
+                .hover(|s| s.text_color(c.text))
+                .child(cut(t(label)))
+                .when(tab.sort_key == key, |el| {
+                    el.child(icon(if tab.sort_asc { "up" } else { "sorted-down" }, 10., c.dim))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.panes[side].tab_mut().sort_by(key);
+                    cx.notify();
+                }))
+                .when(key != SortKey::Name, |el| {
+                    el.child(
+                        div()
+                            .id("grip")
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(-4.))
+                            .w(px(8.))
+                            .cursor_col_resize()
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                    this.start_resize(key, e.position.x);
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                })
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(24.))
+            .pr(SCROLLBAR_W)
+            .border_b_1()
+            .border_color(c.line)
+            .bg(c.raised)
+            .text_color(c.dim)
+            .children(columns)
+    }
+
+    fn render_row(&self, side: Side, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let c = theme();
+        let tab = self.panes[side].tab();
+        let active = self.active == side;
+        let entry = tab.row_at(ix);
+        let selected = entry.is_some_and(|e| tab.is_selected(e));
+        let cursor = ix == tab.cursor;
+        div()
+            .id(ix)
+            .relative()
+            .flex()
+            .items_center()
+            .w_full()
+            .h(ROW)
+            .when(cursor && active && !selected, |el| el.bg(c.cursor))
+            .when(selected, |el| el.bg(c.selected).text_color(c.selected_text))
+            .map(|el| match entry {
+                Some(e) => self.render_entry(el, side, e, selected, cx),
+                None => el.child(
+                    name_cell().child(div().w(px(13.)).flex_none()).child(icon("up", 14., c.text)).child(".."),
+                ),
+            })
+            // An overlay, because a border on the row itself would shift its content.
+            .when(cursor, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border(px(if active { 1.5 } else { 1. }))
+                        .border_color(if active { c.accent } else { c.line }),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e, window, cx| this.row_down(side, ix, e, window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_entry<E: ParentElement>(
+        &self,
+        row: E,
+        side: Side,
+        e: &Entry,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> E {
+        let c = theme();
+        let (base, ext) = split_ext(&e.name, e.is_dir);
+        let tint = |normal| if selected { c.selected_text } else { normal };
+        let glyph = match (e.is_symlink, e.is_dir) {
+            (true, _) => "link",
+            (_, true) => "folder",
+            _ => "file",
+        };
+        let size: SharedString = match (e.is_symlink, e.is_dir) {
+            (true, _) => t("list.link").into(),
+            (_, true) => t("list.dir").into(),
+            _ => format_size(e.size).into(),
+        };
+        let renaming = self.renaming.as_ref().filter(|(entry, edit)| edit.side == side && entry.path == e.path);
+        let dim = tint(c.dim);
+        row.child(
+            name_cell()
+                .when(e.hidden, |el| el.opacity(0.72))
+                .child(
+                    div()
+                        .w(px(13.))
+                        .flex_none()
+                        .when(selected, |el| el.child(icon("check", 12., c.selected_text))),
+                )
+                .child(icon(glyph, 14., tint(if e.is_dir { c.accent } else { c.dim })))
+                .map(|el| match renaming {
+                    Some((_, edit)) => el.child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(21.))
+                            .bg(c.panel)
+                            .border_1()
+                            .border_color(c.accent)
+                            .rounded(px(2.))
+                            .on_key_down(cx.listener(Self::rename_key))
+                            // Or the row would take the focus back.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(edit.input.clone()),
+                    ),
+                    None => el.child(cut(base.to_string())),
+                }),
+        )
+        .child(cell(px(self.widths.ext), dim).child(ext.to_string()))
+        .child(cell(px(self.widths.size), dim).text_right().child(size))
+        .child(cell(px(self.widths.date), dim).text_right().child(format_date(e.modified_ms)))
+    }
+
+    fn row_down(
+        &mut self,
+        side: Side,
+        ix: usize,
+        e: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.prevent_default();
+        cx.stop_propagation();
+        self.activate(side, window, cx);
+        if self.preview.is_some() || self.busy {
+            return;
+        }
+        let anchor = self.anchor;
+        let tab = self.panes[side].tab_mut();
+        if e.modifiers.shift {
+            tab.select_range(anchor, ix);
+        } else {
+            if (e.modifiers.control || e.modifiers.platform) && e.click_count == 1 {
+                tab.toggle(ix);
+            }
+            self.anchor = ix;
+        }
+        self.panes[side].tab_mut().move_to(ix as isize);
+        if e.click_count == 2 {
+            self.run("nav.open", window, cx);
+        }
+        cx.notify();
+    }
+}
+
+fn name_cell() -> Div {
+    div().flex().flex_1().items_center().gap(px(5.)).min_w_0().pl(px(2.)).pr(px(6.))
+}
+
+fn cell(width: Pixels, color: Rgba) -> Div {
+    div().w(width).flex_none().px(px(6.)).truncate().text_color(color)
+}

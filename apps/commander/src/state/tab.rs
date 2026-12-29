@@ -1,0 +1,393 @@
+//! One tab of a pane: a folder listing with sort order, filter, cursor and selection
+//! (tab.svelte.ts).
+use std::collections::HashMap;
+
+use cmdr_core::{Entry, Listing};
+
+use crate::matching::quick_filter;
+use crate::paths::nfc;
+use crate::sort::{SortKey, sort_entries};
+use crate::ui::list::ListState;
+
+pub struct Message {
+    pub text: String,
+    pub bad: bool,
+}
+
+pub struct Tab {
+    pub id: u64,
+    pub path: String,
+    /// The entries are always in display order.
+    pub listing: Option<Listing>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub sort_key: SortKey,
+    pub sort_asc: bool,
+    filter: String,
+    /// Indices of the entries that pass the filter. None without a filter.
+    passing: Option<Vec<usize>>,
+    /// Index into the visible rows, ".." included.
+    pub cursor: usize,
+    pub list: ListState,
+    pub dirs: usize,
+    pub files: usize,
+    /// Path to size.
+    selected: HashMap<String, u64>,
+    seq: u64,
+}
+
+impl Tab {
+    pub fn new(id: u64, path: String, sort_key: SortKey, sort_asc: bool) -> Self {
+        Self {
+            id,
+            path,
+            listing: None,
+            loading: false,
+            error: None,
+            sort_key,
+            sort_asc,
+            filter: String::new(),
+            passing: None,
+            cursor: 0,
+            list: ListState::new(),
+            dirs: 0,
+            files: 0,
+            selected: HashMap::new(),
+            seq: 0,
+        }
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        self.listing.as_ref().map_or(&[], |l| &l.entries)
+    }
+
+    /// Whether the first row is "..".
+    pub fn has_up(&self) -> bool {
+        self.filter.is_empty() && self.listing.as_ref().is_some_and(|l| l.parent.is_some())
+    }
+
+    /// Rows without "..".
+    pub fn visible_len(&self) -> usize {
+        self.passing.as_ref().map_or(self.entries().len(), Vec::len)
+    }
+
+    fn visible_at(&self, ix: usize) -> Option<&Entry> {
+        match &self.passing {
+            Some(passing) => self.entries().get(*passing.get(ix)?),
+            None => self.entries().get(ix),
+        }
+    }
+
+    pub fn visible(&self) -> impl Iterator<Item = &Entry> {
+        (0..self.visible_len()).filter_map(|ix| self.visible_at(ix))
+    }
+
+    /// Rows, ".." included.
+    pub fn count(&self) -> usize {
+        self.visible_len() + usize::from(self.has_up())
+    }
+
+    /// None for the ".." row.
+    pub fn row_at(&self, ix: usize) -> Option<&Entry> {
+        self.visible_at(ix.checked_sub(usize::from(self.has_up()))?)
+    }
+
+    /// The entry under the cursor. None on "..".
+    pub fn current(&self) -> Option<&Entry> {
+        self.row_at(self.cursor)
+    }
+
+    /// Selected entries in display order, or the entry under the cursor. Never "..".
+    pub fn targets(&self) -> Vec<Entry> {
+        if self.selected.is_empty() {
+            return self.current().cloned().into_iter().collect();
+        }
+        self.entries().iter().filter(|e| self.is_selected(e)).cloned().collect()
+    }
+
+    pub fn move_to(&mut self, ix: isize) {
+        self.cursor = ix.clamp(0, self.count().saturating_sub(1) as isize) as usize;
+        self.list.reveal(self.cursor);
+    }
+
+    pub fn move_by(&mut self, rows: isize) {
+        self.move_to(self.cursor as isize + rows);
+    }
+
+    /// Puts the cursor on the entry with that name, or on row `fallback`.
+    pub fn cursor_to(&mut self, name: Option<&str>, fallback: usize) {
+        let found = name.and_then(|name| self.visible().position(|e| e.name == name));
+        self.move_to(found.map_or(fallback, |i| i + usize::from(self.has_up())) as isize);
+    }
+
+    fn current_name(&self) -> Option<String> {
+        self.current().map(|e| e.name.clone())
+    }
+
+    // ---- selection ----
+
+    pub fn is_selected(&self, e: &Entry) -> bool {
+        self.selected.contains_key(&e.path)
+    }
+
+    pub fn toggle(&mut self, ix: usize) {
+        let Some((path, size)) = self.row_at(ix).map(|e| (e.path.clone(), e.size)) else { return };
+        if self.selected.remove(&path).is_none() {
+            self.selected.insert(path, size);
+        }
+    }
+
+    /// Selects or unselects every visible entry for which `pick` is true.
+    pub fn select(&mut self, on: bool, pick: impl Fn(&Entry) -> bool) {
+        let hits: Vec<_> = self.visible().filter(|e| pick(e)).map(|e| (e.path.clone(), e.size)).collect();
+        for (path, size) in hits {
+            if on {
+                self.selected.insert(path, size);
+            } else {
+                self.selected.remove(&path);
+            }
+        }
+    }
+
+    pub fn select_range(&mut self, from: usize, to: usize) {
+        let rows: Vec<_> = (from.min(to)..=from.max(to))
+            .filter_map(|ix| self.row_at(ix).map(|e| (e.path.clone(), e.size)))
+            .collect();
+        self.selected.extend(rows);
+    }
+
+    pub fn invert(&mut self) {
+        let up = usize::from(self.has_up());
+        for ix in up..self.count() {
+            self.toggle(ix);
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+    }
+
+    /// Count and total size.
+    pub fn selection(&self) -> (usize, u64) {
+        (self.selected.len(), self.selected.values().sum())
+    }
+
+    // ---- filter and order ----
+
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    pub fn set_filter(&mut self, filter: &str) {
+        let name = self.current_name();
+        self.filter = filter.to_string();
+        self.apply_filter();
+        if filter.is_empty() {
+            self.cursor_to(name.as_deref(), 0);
+        } else {
+            self.move_to(0);
+        }
+    }
+
+    fn apply_filter(&mut self) {
+        self.passing = quick_filter(&self.filter).map(|re| {
+            let hits = self.entries().iter().enumerate().filter(|(_, e)| re.is_match(&nfc(&e.name)));
+            hits.map(|(i, _)| i).collect()
+        });
+    }
+
+    /// Sorts by the column, or reverses the order when it is the current one.
+    pub fn sort_by(&mut self, key: SortKey) {
+        let name = self.current_name();
+        if self.sort_key == key {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort_key = key;
+            self.sort_asc = matches!(key, SortKey::Name | SortKey::Ext);
+        }
+        self.sort();
+        self.apply_filter();
+        self.cursor_to(name.as_deref(), self.cursor);
+    }
+
+    fn sort(&mut self) {
+        if let Some(listing) = &mut self.listing {
+            sort_entries(&mut listing.entries, self.sort_key, self.sort_asc);
+        }
+    }
+
+    // ---- loading ----
+
+    /// Returns a number for `finish_load`.
+    pub fn begin_load(&mut self) -> u64 {
+        self.seq += 1;
+        self.loading = true;
+        self.seq
+    }
+
+    /// `next` is already sorted by `sorted_by`. On failure the current listing stays and `error` is
+    /// set.
+    pub fn finish_load(
+        &mut self,
+        seq: u64,
+        result: Result<Listing, String>,
+        sorted_by: (SortKey, bool),
+        focus_name: Option<&str>,
+    ) -> Load {
+        if seq != self.seq {
+            return Load::Stale;
+        }
+        self.loading = false;
+        let next = match result {
+            Ok(next) => next,
+            Err(e) => {
+                self.error = Some(e);
+                return Load::Failed;
+            }
+        };
+        let same = self.listing.as_ref().is_some_and(|l| l.path == next.path);
+        let name = focus_name.map(Into::into).or_else(|| self.current_name().filter(|_| same));
+        if same {
+            let old = std::mem::take(&mut self.selected);
+            if !old.is_empty() {
+                let kept = next.entries.iter().filter(|e| old.contains_key(&e.path));
+                self.selected = kept.map(|e| (e.path.clone(), e.size)).collect();
+            }
+        } else {
+            self.selected.clear();
+            self.filter.clear();
+        }
+        self.error = None;
+        self.path = next.path.clone();
+        self.dirs = next.entries.iter().filter(|e| e.is_dir).count();
+        self.files = next.entries.len() - self.dirs;
+        self.listing = Some(next);
+        if sorted_by != (self.sort_key, self.sort_asc) {
+            self.sort();
+        }
+        self.apply_filter();
+        self.cursor_to(name.as_deref(), if same { self.cursor } else { 0 });
+        Load::Done
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Load {
+    Done,
+    Failed,
+    /// A newer load took over and this one changed nothing.
+    Stale,
+}
+
+pub struct Pane {
+    /// Never empty.
+    pub tabs: Vec<Tab>,
+    pub index: usize,
+    pub message: Option<Message>,
+}
+
+impl Pane {
+    pub fn new(tabs: Vec<Tab>, index: usize) -> Self {
+        let index = index.min(tabs.len() - 1);
+        Self { tabs, index, message: None }
+    }
+
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.index]
+    }
+
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.index]
+    }
+
+    /// Returns whether another tab is shown now. The last tab stays.
+    pub fn close(&mut self, at: usize) -> bool {
+        if self.tabs.len() == 1 || at >= self.tabs.len() {
+            return false;
+        }
+        let was_shown = at == self.index;
+        self.tabs.remove(at);
+        if at < self.index || self.index == self.tabs.len() {
+            self.index -= 1;
+        }
+        was_shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::tests::entry;
+
+    fn listing(dir: &str, names: &[&str]) -> Listing {
+        Listing {
+            path: dir.into(),
+            parent: Some(r"C:\".into()),
+            entries: names.iter().map(|n| entry(&format!(r"{dir}\{n}"), false)).collect(),
+        }
+    }
+
+    fn load(tab: &mut Tab, listing: Listing, focus: Option<&str>) -> Load {
+        let seq = tab.begin_load();
+        tab.finish_load(seq, Ok(listing), (SortKey::Name, true), focus)
+    }
+
+    fn tab(names: &[&str]) -> Tab {
+        let mut tab = Tab::new(1, r"C:\d".into(), SortKey::Name, true);
+        load(&mut tab, listing(r"C:\d", names), None);
+        tab
+    }
+
+    #[test]
+    fn targets_are_the_selection_or_the_cursor() {
+        let mut t = tab(&["a", "b", "c"]);
+        assert!(t.targets().is_empty(), "never the parent row");
+        t.move_to(2);
+        assert_eq!(t.targets()[0].name, "b");
+        t.toggle(3);
+        t.toggle(1);
+        assert_eq!(t.targets().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        t.invert();
+        assert_eq!(t.targets()[0].name, "b");
+        assert_eq!(t.selection(), (1, 1));
+    }
+
+    #[test]
+    fn filter_hides_the_parent_row_and_keeps_the_cursor() {
+        let mut t = tab(&["보고서", "사진", "회의록"]);
+        t.set_filter("ㅅ");
+        assert_eq!((t.count(), t.current().unwrap().name.as_str()), (2, "보고서"));
+        t.move_to(1);
+        t.set_filter("");
+        assert_eq!((t.count(), t.current().unwrap().name.as_str()), (4, "사진"));
+    }
+
+    #[test]
+    fn reload_keeps_cursor_filter_and_selection() {
+        let mut t = tab(&["a", "b", "c"]);
+        t.move_to(2);
+        t.toggle(2);
+        t.toggle(3);
+        load(&mut t, listing(r"C:\d", &["a", "aa", "b"]), None);
+        assert_eq!(t.current().unwrap().name, "b");
+        assert_eq!(t.selection().0, 1, "the entry that is gone is no longer selected");
+        t.set_filter("a");
+        load(&mut t, listing(r"C:\other", &["x"]), None);
+        assert_eq!((t.filter(), t.selection().0, t.cursor), ("", 0, 0));
+        let old = t.begin_load();
+        t.begin_load();
+        assert_eq!(t.finish_load(old, Err("x".into()), (SortKey::Name, true), None), Load::Stale);
+        assert!(t.error.is_none());
+    }
+
+    #[test]
+    fn closing_tabs() {
+        let make = |id| Tab::new(id, String::new(), SortKey::Name, true);
+        let mut p = Pane::new(vec![make(1), make(2), make(3)], 1);
+        assert!(!p.close(0));
+        assert_eq!(p.tab().id, 2);
+        assert!(p.close(0));
+        assert_eq!(p.tab().id, 3);
+        assert!(!p.close(0), "the last tab stays");
+    }
+}

@@ -1,4 +1,4 @@
-//! Folders first, then by name. Approximates the web UI's
+//! Folders first, then by the chosen column. Names approximate the web UI's
 //! `Intl.Collator(['ko', 'en'], { numeric: true, sensitivity: 'base' })`: case-insensitive, digit
 //! runs by value, punctuation < digits < Hangul < Latin. Accented letters are not folded.
 use std::cmp::Ordering;
@@ -6,9 +6,42 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 use cmdr_core::Entry;
+use serde::{Deserialize, Serialize};
 
-pub fn sort_entries(entries: &mut [Entry]) {
-    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| by_name(&a.name, &b.name)));
+use crate::paths::split_ext;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortKey {
+    #[default]
+    Name,
+    Ext,
+    Size,
+    Date,
+}
+
+pub fn sort_entries(entries: &mut [Entry], key: SortKey, asc: bool) {
+    entries.sort_by(|a, b| {
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            // Folders have no size and no extension; for those columns they stay in name order.
+            let (key, asc) = match key {
+                SortKey::Ext | SortKey::Size if a.is_dir => (SortKey::Name, true),
+                _ => (key, asc),
+            };
+            let order = compare(a, b, key).then_with(|| by_name(&a.name, &b.name));
+            if asc { order } else { order.reverse() }
+        })
+    });
+}
+
+fn compare(a: &Entry, b: &Entry, key: SortKey) -> Ordering {
+    let ext = |e: &Entry| split_ext(&e.name, e.is_dir).1.to_lowercase();
+    match key {
+        SortKey::Name => Ordering::Equal,
+        SortKey::Ext => ext(a).cmp(&ext(b)),
+        SortKey::Size => a.size.cmp(&b.size),
+        SortKey::Date => a.modified_ms.unwrap_or(0).cmp(&b.modified_ms.unwrap_or(0)),
+    }
 }
 
 fn by_name(a: &str, b: &str) -> Ordering {
@@ -75,5 +108,34 @@ mod tests {
             }
         }
         assert_eq!(by_name("File01", "file1"), Ordering::Equal);
+    }
+
+    #[test]
+    fn sorts_by_column() {
+        let entry = |name: &str, is_dir, size, date| Entry {
+            name: name.into(),
+            path: name.into(),
+            is_dir,
+            is_symlink: false,
+            hidden: false,
+            size,
+            modified_ms: Some(date),
+        };
+        let mut all = vec![
+            entry("b.txt", false, 5, 1),
+            entry("a.zip", false, 9, 2),
+            entry("c.TXT", false, 5, 3),
+            entry("dir2", true, 0, 9),
+            entry("dir1", true, 0, 8),
+        ];
+        let mut order = |key, asc| {
+            sort_entries(&mut all, key, asc);
+            all.iter().map(|e| e.name.clone()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(order(SortKey::Name, true), "dir1 dir2 a.zip b.txt c.TXT");
+        assert_eq!(order(SortKey::Name, false), "dir2 dir1 c.TXT b.txt a.zip");
+        assert_eq!(order(SortKey::Ext, true), "dir1 dir2 b.txt c.TXT a.zip");
+        assert_eq!(order(SortKey::Size, false), "dir1 dir2 a.zip c.TXT b.txt");
+        assert_eq!(order(SortKey::Date, false), "dir2 dir1 c.TXT a.zip b.txt");
     }
 }

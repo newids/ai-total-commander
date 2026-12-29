@@ -1,0 +1,238 @@
+use gpui::{
+    AnyElement, Context, Div, FontWeight, MouseButton, Role, Window, div, prelude::*, px,
+};
+
+use crate::app::{Commander, Side, side_name};
+use crate::format::format_size;
+use crate::i18n::{t, tf};
+use crate::icons::icon;
+use crate::paths::basename;
+use crate::theme::theme;
+use crate::ui::widgets::{cut, icon_button};
+
+impl Commander {
+    /// A pane, or the plan preview in its place.
+    pub(super) fn render_side(&self, side: Side, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.preview.as_ref().is_some_and(|p| p.side == side) {
+            return div().flex().flex_1().flex_basis(px(0.)).min_w_0().children(self.render_plan(window, cx)).into_any_element();
+        }
+        let c = theme();
+        div()
+            .id(("pane", side))
+            .role(Role::Group)
+            .aria_label(side_name(side))
+            .flex()
+            .flex_col()
+            .flex_1()
+            // Equal halves, however long the texts are.
+            .flex_basis(px(0.))
+            .min_w_0()
+            .min_h_0()
+            .bg(c.panel)
+            .border_1()
+            .border_color(if self.active == side { c.accent } else { c.line })
+            .child(self.render_tabs(side, cx))
+            .child(self.render_path(side, cx))
+            .children(self.render_error(side, cx))
+            .child(self.render_list(side, cx))
+            .child(self.render_status(side))
+            .into_any_element()
+    }
+
+    fn render_tabs(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = theme();
+        let pane = &self.panes[side];
+        let active = self.active == side;
+        let several = pane.tabs.len() > 1;
+        let tabs = pane.tabs.iter().enumerate().map(|(i, tab)| {
+            let shown = i == pane.index;
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .h_full()
+                .min_w_0()
+                .max_w(px(190.))
+                .border_r_1()
+                .border_color(c.line)
+                .text_color(if shown { c.text } else { c.dim })
+                .when(shown, |el| el.bg(c.panel))
+                .when(shown && active, |el| {
+                    el.font_weight(FontWeight::SEMIBOLD)
+                        .child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c.accent))
+                })
+                .child(
+                    div()
+                        .id(("tab", tab.id as usize))
+                        .role(Role::Tab)
+                        .aria_label(tab.path.clone())
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .h_full()
+                        .px(px(10.))
+                        .child(cut(basename(&tab.path).to_string()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.activate(side, window, cx);
+                            if this.preview.is_none() && this.panes[side].index != i {
+                                this.show_tab(side, i, cx);
+                            }
+                        }))
+                        .on_aux_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                            if e.is_middle_click() && this.preview.is_none() {
+                                this.close_tab(side, i, cx);
+                            }
+                        })),
+                )
+                .when(several, |el| {
+                    el.child(
+                        icon_button("close", 10.)
+                            .size(px(18.))
+                            .mr(px(4.))
+                            .id(("close-tab", tab.id as usize))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.preview.is_none() {
+                                    this.close_tab(side, i, cx);
+                                }
+                                this.activate(side, window, cx);
+                            })),
+                    )
+                })
+        });
+        let tabs: Vec<_> = tabs.collect();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(26.))
+            .bg(c.bg)
+            .child(div().flex().h_full().min_w_0().overflow_hidden().children(tabs))
+            .child(icon_button("plus", 12.).id("new-tab").on_click(cx.listener(move |this, _, window, cx| {
+                if this.preview.is_none() {
+                    this.new_tab(side, cx);
+                }
+                this.activate(side, window, cx);
+            })))
+    }
+
+    fn render_path(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = theme();
+        let edit = self.path_edit.as_ref().filter(|edit| edit.side == side);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(28.))
+            .px(px(2.))
+            .border_b_1()
+            .border_color(c.line)
+            .when(self.active == side, |el| el.bg(c.cursor))
+            .child(icon_button("drive", 14.).id("drives").on_click(cx.listener(move |this, _, window, cx| {
+                if this.preview.is_none() && !this.busy {
+                    this.pick_root(side, window, cx);
+                }
+            })))
+            .map(|el| match edit {
+                Some(edit) => el.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(24.))
+                        .bg(c.panel)
+                        .border_1()
+                        .border_color(c.accent)
+                        .rounded(px(3.))
+                        .on_key_down(cx.listener(Self::path_key))
+                        .child(edit.input.clone()),
+                ),
+                None => el.child(
+                    div()
+                        .id("path")
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(6.))
+                        .truncate()
+                        .cursor_text()
+                        .child(self.panes[side].tab().path.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| this.edit_path(side, window, cx))),
+                ),
+            })
+    }
+
+    fn render_error(&self, side: Side, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let c = theme();
+        let error = self.panes[side].tab().error.clone()?;
+        let small = |id, label| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(10.))
+                .py(px(2.))
+                .border_1()
+                .border_color(c.field_line)
+                .rounded(px(4.))
+                .bg(c.raised)
+                .text_color(c.text)
+                .hover(|s| s.border_color(c.accent))
+                .child(label)
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(6.))
+                .border_b_1()
+                .border_color(c.line)
+                .text_color(c.bad)
+                .child(icon("conflict", 14., c.bad))
+                .child(div().font_weight(FontWeight::BOLD).flex_none().child(t("pane.listError")))
+                .child(div().flex_1().min_w_0().child(error))
+                .child(small("retry", t("pane.retry")).on_click(cx.listener(move |this, _, window, cx| {
+                    this.activate(side, window, cx);
+                    this.refresh(side, None, cx).detach();
+                })))
+                .child(small("dismiss", t("pane.dismiss")).on_click(cx.listener(move |this, _, window, cx| {
+                    this.panes[side].tab_mut().error = None;
+                    this.activate(side, window, cx);
+                }))),
+        )
+    }
+
+    fn render_status(&self, side: Side) -> Div {
+        let c = theme();
+        let pane = &self.panes[side];
+        let tab = pane.tab();
+        let (count, bytes) = tab.selection();
+        let left = if count > 0 {
+            let text = tf("status.selected", &[("n", count.into()), ("size", format_size(bytes).into())]);
+            div().font_weight(FontWeight::BOLD).child(text)
+        } else if !tab.filter().is_empty() {
+            let total = tab.dirs + tab.files;
+            div().child(tf("status.shown", &[("n", tab.visible_len().into()), ("total", total.into())]))
+        } else {
+            div().child(tf("status.total", &[("d", tab.dirs.into()), ("f", tab.files.into())]))
+        };
+        let right = match &pane.message {
+            Some(message) => cut(message.text.clone()).text_color(if message.bad { c.bad } else { c.dim }),
+            None => cut(if tab.loading { t("list.loading") } else { String::new() }).text_color(c.dim),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .h(px(24.))
+            .px(px(8.))
+            .border_t_1()
+            .border_color(c.line)
+            .bg(c.raised)
+            .child(left.flex_none())
+            .child(right)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    }
+}
