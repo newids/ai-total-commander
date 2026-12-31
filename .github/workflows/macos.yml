@@ -1,0 +1,81 @@
+name: macOS build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/commander/**"
+      - "crates/core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (Apple silicon)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          xcodebuild -version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked -p commander
+
+      - name: Bundle
+        run: |
+          app="dist/Commander AI.app"
+          mkdir -p "$app/Contents/MacOS"
+          cp target/release/CommanderAI "$app/Contents/MacOS/CommanderAI"
+          cat > "$app/Contents/Info.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Commander AI</string>
+            <key>CFBundleDisplayName</key><string>Commander AI</string>
+            <key>CFBundleIdentifier</key><string>dev.commanderai.gpui</string>
+            <key>CFBundleExecutable</key><string>CommanderAI</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>${{ github.run_number }}</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          # Ad-hoc signature: Apple silicon refuses to run unsigned code.
+          codesign --force --deep --sign - "$app"
+          codesign --verify --verbose "$app"
+          file "$app/Contents/MacOS/CommanderAI"
+          ls -l "$app/Contents/MacOS"
+          ditto -c -k --keepParent "$app" "dist/CommanderAI-macos-arm64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CommanderAI-macos-arm64
+          path: dist/CommanderAI-macos-arm64.zip
+          if-no-files-found: error
+
+      # After the upload, so a failing test still leaves a build to try.
+      - name: Core tests
+        run: cargo test --locked -p cmdr-core
+
+      - name: App tests
+        run: cargo test --locked -p commander
