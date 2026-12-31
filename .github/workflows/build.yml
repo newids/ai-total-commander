@@ -1,4 +1,4 @@
-name: macOS build
+name: Build
 
 on:
   push:
@@ -8,19 +8,19 @@ on:
       - "crates/core/**"
       - "Cargo.toml"
       - "Cargo.lock"
-      - ".github/workflows/macos.yml"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-${{ github.ref }}
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build (Apple silicon)
+  macos:
+    name: macOS (Apple silicon)
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -79,3 +79,45 @@ jobs:
 
       - name: App tests
         run: cargo test --locked -p commander
+
+  windows:
+    name: Windows (x64)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked -p commander
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/CommanderAI.exe dist/CommanderAI.exe
+          Get-Item dist/CommanderAI.exe | Select-Object Name, Length
+          Compress-Archive -Path dist/CommanderAI.exe -DestinationPath dist/CommanderAI-windows-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CommanderAI-windows-x64
+          path: dist/CommanderAI-windows-x64.zip
+          if-no-files-found: error
+
+      # After the upload, so a failing check still leaves a build to try.
+      - name: Core tests
+        run: cargo test --locked -p cmdr-core
+
+      - name: App tests
+        run: cargo test --locked -p commander
+
+      - name: Clippy
+        run: cargo clippy --locked -p cmdr-core -p commander --all-targets -- -D warnings
