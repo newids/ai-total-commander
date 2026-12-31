@@ -884,7 +884,9 @@ mod tests {
         }
         let read = |n: &str| std::fs::read_to_string(dir.join(n)).ok();
         let engine = cmdr_core::Engine::open(&tmp.path().join("data")).unwrap();
-        let items = cmdr_core::list_dir(dir.to_str().unwrap()).unwrap().entries;
+        // The core lists in directory order, which is not by name on every filesystem.
+        let mut items = cmdr_core::list_dir(dir.to_str().unwrap()).unwrap().entries;
+        items.sort_by(|a, b| a.name.cmp(&b.name));
         let taken = items.iter().map(|e| fold(&e.name)).collect();
         let rows = plan_renames(&items, &Spec { start: 2, ..mask("[C]") }, &taken).unwrap();
         let to = |i: usize| join(dir.to_str().unwrap(), &rows[i].to);
