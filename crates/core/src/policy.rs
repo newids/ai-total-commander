@@ -461,7 +461,12 @@ fn find_conflicts(plan: &Plan, ops: &mut [Planned]) {
             match overlay.find(source) {
                 Found::Missing => conflict = Some(("source_missing", source)),
                 Found::NewDir => {}
-                Found::Real(path) => planned.backing = Some(path),
+                Found::Real(path) => {
+                    if op.source_stat.is_some_and(|seen| !seen.matches(&path)) {
+                        conflict = Some(("changed", source));
+                    }
+                    planned.backing = Some(path);
+                }
             }
         }
         if let Some(target) = &planned.target {

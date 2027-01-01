@@ -167,6 +167,7 @@ impl Commander {
             _subscriptions: subscriptions,
         };
         this.focus_main(window, cx);
+        this.recover(window, cx);
         for side in [0, 1] {
             let first = this.refresh(side, None, cx);
             cx.spawn(async move |this, cx| {

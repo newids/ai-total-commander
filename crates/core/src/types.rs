@@ -56,6 +56,17 @@ pub struct Operation {
     pub source: Option<String>,
     pub target: Option<String>,
     pub reason: Option<String>,
+    /// The source file as it was when the plan was made; see `Engine::prepare`. If it has changed
+    /// since, the operation is a conflict. None for folders and links.
+    #[serde(default)]
+    pub source_stat: Option<SourceStat>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceStat {
+    pub size: u64,
+    pub mtime_ns: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +89,9 @@ pub struct Plan {
     /// Folders the plan may touch. Required (non-empty) for Ai/Mcp origins.
     pub scope_roots: Vec<String>,
     pub operations: Vec<Operation>,
+    /// The interrupted batch this plan continues; see `Engine::resume_plan`.
+    #[serde(default)]
+    pub resumes: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,7 +107,8 @@ pub enum Risk {
 pub struct Issue {
     pub op_id: Option<String>,
     /// Stable machine code, e.g. "outside_scope", "blocked_path", "root_target",
-    /// "target_exists", "source_missing", "duplicate_target", "invalid_name".
+    /// "target_exists", "source_missing", "duplicate_target", "invalid_name",
+    /// "changed".
     pub code: String,
     pub message: String,
 }
@@ -136,6 +151,14 @@ pub struct OpResult {
     pub message: Option<String>,
 }
 
+impl OpResult {
+    /// It did not run because the person stopped the batch.
+    pub fn cancelled(&self) -> bool {
+        let message = self.message.as_deref().unwrap_or_default();
+        self.status == OpStatus::Skipped && message.starts_with("cancelled: ")
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchResult {
@@ -155,7 +178,22 @@ pub struct BatchSummary {
     pub done_count: usize,
     pub failed_count: usize,
     pub undoable: bool,
+    /// Operations that undo would try to take back.
+    pub undoable_count: usize,
     pub undone: bool,
+}
+
+/// A batch that was cut off because the app ended while it ran.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Interrupted {
+    pub batch: BatchSummary,
+    /// It was being undone, so there is nothing to continue but the undo.
+    pub undoing: bool,
+    /// Operations that did not run, including the incomplete one.
+    pub remaining: usize,
+    /// Where an incomplete copy was left.
+    pub incomplete: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

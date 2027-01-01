@@ -13,6 +13,7 @@ pub fn op(kind: OpKind, source: Option<&str>, target: Option<String>) -> Operati
         source: source.map(Into::into),
         target,
         reason: None,
+        source_stat: None,
     }
 }
 
@@ -24,6 +25,7 @@ pub fn user_plan(operations: Vec<Operation>, command: String) -> Plan {
         command: Some(command),
         scope_roots: Vec::new(),
         operations,
+        resumes: None,
     }
 }
 
@@ -42,10 +44,13 @@ pub fn op_name(o: &Operation) -> &str {
     basename(o.source.as_deref().or(o.target.as_deref()).unwrap_or_default())
 }
 
-/// The kind the person asked for; mkdir only when nothing else is in the plan.
-pub fn main_kind(plan: &Plan) -> OpKind {
-    let other = plan.operations.iter().find(|o| o.kind != OpKind::Mkdir);
-    other.map_or(OpKind::Mkdir, |o| o.kind)
+/// The kinds in a plan, the one the person asked for first. Mkdir is left out unless it is the only
+/// one, because it prepares the others; trash comes last for the same reason.
+pub fn kinds(plan: &Plan) -> Vec<OpKind> {
+    let order = [OpKind::Copy, OpKind::Move, OpKind::Rename, OpKind::Trash];
+    let has = |kind: &OpKind| plan.operations.iter().any(|o| o.kind == *kind);
+    let found: Vec<_> = order.into_iter().filter(has).collect();
+    if found.is_empty() { vec![OpKind::Mkdir] } else { found }
 }
 
 /// Part of the text and icon keys: "kind.copy", "plan.copy".
@@ -223,7 +228,14 @@ pub mod tests {
         assert_ne!(ops[0].id, ops[1].id);
         let plan = user_plan(ops, describe(OpKind::Copy, &["보고서.txt", "x"], Some(r"D:\")));
         assert_eq!(plan.command.as_deref(), Some(r"복사: 보고서.txt 외 1개 → D:\"));
-        assert_eq!(main_kind(&plan), OpKind::Copy);
+        assert_eq!(kinds(&plan), [OpKind::Copy]);
+        let mixed = [
+            op(OpKind::Mkdir, None, Some("/d".into())),
+            op(OpKind::Trash, Some("/a"), None),
+            op(OpKind::Copy, Some("/b"), Some("/a".into())),
+        ];
+        assert_eq!(kinds(&user_plan(mixed.to_vec(), String::new())), [OpKind::Copy, OpKind::Trash]);
+        assert_eq!(kinds(&user_plan(mixed[..1].to_vec(), String::new())), [OpKind::Mkdir]);
     }
 
     #[test]

@@ -1,11 +1,13 @@
+use crate::cancel::Cancel;
 use crate::error::CoreError;
-use crate::fsops::{self, Kind, Stat};
-use crate::journal::{Action, DoneOp, Inverse, Journal, NewOp};
+use crate::fsops::{self, Fail, Kind, Stat};
+use crate::journal::{Action, DoneOp, Inverse, Journal, NewOp, OpenOp};
 use crate::paths;
 use crate::policy::{self, Planned};
 use crate::trashbin::{OsTrash, TrashBin, TrashCache};
 use crate::types::*;
 use std::collections::HashSet;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -17,7 +19,11 @@ pub struct Engine {
     journal: Journal,
     trash: Box<dyn TrashBin>,
     running: Mutex<HashSet<String>>,
+    lock_file: PathBuf,
 }
+
+/// Two seconds: FAT-family volumes round the time they store.
+const SLACK_NS: i64 = 2_000_000_000;
 
 struct Outcome {
     status: OpStatus,
@@ -49,6 +55,22 @@ impl Outcome {
             inverse: None,
         }
     }
+
+    fn stopped(fail: Fail, path: &Path) -> Self {
+        match fail {
+            Fail::Cancelled => Self::skipped("cancelled", path.display()),
+            Fail::Error(message) => Self::failed(message),
+        }
+    }
+}
+
+/// What an operation that was cut off has left behind.
+enum Trace {
+    Nothing,
+    Done,
+    Incomplete,
+    /// Neither the source nor the target is there.
+    Lost,
 }
 
 /// Removes the batch from the running set even if a progress callback panics.
@@ -75,6 +97,7 @@ impl Engine {
             journal,
             trash,
             running: Mutex::default(),
+            lock_file: data_dir.join("running.lock"),
         })
     }
 
@@ -84,6 +107,138 @@ impl Engine {
 
     pub fn validate(&self, plan: &Plan) -> PlanReport {
         policy::analyze(plan).report
+    }
+
+    /// Validates a new plan and notes in it what its source files look like now. Later checks compare
+    /// against that, so a file that changes while the person looks at the plan is left alone.
+    pub fn prepare(&self, plan: &mut Plan) -> PlanReport {
+        let analysis = policy::analyze(plan);
+        for (op, planned) in plan.operations.iter_mut().zip(&analysis.ops) {
+            // A plan with violations has not been replayed, so it only knows the source.
+            let file = planned.backing.as_deref().or(planned.source.as_deref());
+            op.source_stat = op.source_stat.or_else(|| SourceStat::of(file?));
+        }
+        analysis.report
+    }
+
+    /// Held while files are changed, so that no other window of the app takes the batch for an
+    /// interrupted one. None if the filesystem has no locks; then `recover` does nothing either.
+    fn mark_running(&self) -> Option<File> {
+        let file = self.open_lock()?;
+        file.lock_shared().ok()?;
+        Some(file)
+    }
+
+    fn open_lock(&self) -> Option<File> {
+        let mut options = File::options();
+        options.create(true).truncate(false).read(true).write(true);
+        options.open(&self.lock_file).ok()
+    }
+
+    /// Finds the batches that were cut off because the app ended, and works out how far they got.
+    /// Call it at startup. It changes the journal only; what happens to the files is up to the person:
+    /// [`Engine::resume_plan`], [`Engine::undo`] or [`Engine::dismiss`].
+    pub fn recover(&self) -> Result<Vec<Interrupted>, CoreError> {
+        let Some(lock) = self.open_lock().filter(|file| file.try_lock().is_ok()) else {
+            return Ok(Vec::new());
+        };
+        for batch in self.journal.unfinished()? {
+            if let Some(op) = self
+                .journal
+                .open_ops(&batch)?
+                .into_iter()
+                .find(|o| o.running)
+            {
+                self.settle(&batch, op)?;
+            }
+            let open = !self.journal.open_ops(&batch)?.is_empty();
+            self.journal.finish_interrupted(&batch, open)?;
+        }
+        self.journal.reopen_undo()?;
+        drop(lock);
+
+        let mut found = Vec::new();
+        for (batch, undoing) in self.journal.interrupted()? {
+            let open = self.journal.open_ops(&batch.batch_id)?;
+            let incomplete = open.iter().find(|o| o.inverse.is_some());
+            found.push(Interrupted {
+                undoing,
+                remaining: if undoing {
+                    batch.undoable_count
+                } else {
+                    open.len()
+                },
+                incomplete: incomplete.and_then(|o| o.op.target.clone()),
+                batch,
+            });
+        }
+        Ok(found)
+    }
+
+    fn settle(&self, batch: &str, open: OpenOp) -> Result<(), CoreError> {
+        let source = open.op.source.as_deref().map(Path::new);
+        let target = open.op.target.as_deref().map(Path::new);
+        let seq = open.seq;
+        match trace(&open.op, source, target) {
+            Trace::Nothing => self.journal.reset_op(batch, seq),
+            Trace::Done => {
+                let inverse = open.inverse.filter(|inverse| {
+                    inverse.action != Action::RestoreFromTrash || self.trash.can_restore()
+                });
+                self.journal
+                    .finish_op(batch, seq, OpStatus::Done, None, inverse.as_ref())
+            }
+            Trace::Incomplete => {
+                let target = target.unwrap_or(Path::new(""));
+                let inverse = Inverse {
+                    action: Action::TrashIncomplete,
+                    created_dirs: open.inverse.map(|i| i.created_dirs).unwrap_or_default(),
+                    trashed_at: None,
+                    found: fsops::measure(target).ok(),
+                };
+                let message = format!("incomplete: {}", target.display());
+                self.journal
+                    .finish_op(batch, seq, OpStatus::Failed, Some(&message), Some(&inverse))
+            }
+            Trace::Lost => {
+                let message = format!(
+                    "source_missing: {}",
+                    source.unwrap_or(Path::new("")).display()
+                );
+                self.journal
+                    .finish_op(batch, seq, OpStatus::Failed, Some(&message), None)
+            }
+        }
+    }
+
+    /// What an interrupted batch has left to do, as a new plan that needs approval like any other. An
+    /// incomplete copy goes to the trash before it is made again.
+    pub fn resume_plan(&self, batch_id: &str) -> Result<Plan, CoreError> {
+        let mut plan = self.journal.plan_frame(batch_id)?;
+        for OpenOp { op, inverse, .. } in self.journal.open_ops(batch_id)? {
+            if inverse.is_some()
+                && op
+                    .target
+                    .as_deref()
+                    .is_some_and(|t| fsops::occupied(Path::new(t)))
+            {
+                plan.operations.push(Operation {
+                    id: format!("{}-incomplete", op.id),
+                    kind: OpKind::Trash,
+                    source: op.target.clone(),
+                    target: None,
+                    reason: None,
+                    source_stat: None,
+                });
+            }
+            plan.operations.push(op);
+        }
+        Ok(plan)
+    }
+
+    /// Leaves an interrupted batch as it is. It stays in the history.
+    pub fn dismiss(&self, batch_id: &str) -> Result<(), CoreError> {
+        self.journal.dismiss(batch_id)
     }
 
     pub fn history(&self, limit: usize) -> Result<Vec<BatchSummary>, CoreError> {
@@ -97,6 +252,17 @@ impl Engine {
         plan: &Plan,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<BatchResult, CoreError> {
+        self.execute_until(plan, &Cancel::default(), on_progress)
+    }
+
+    /// Stops as soon as `cancel` asks for it, also in the middle of a file. The operations that are
+    /// left are skipped as "cancelled"; the finished ones stay and can be undone.
+    pub fn execute_until(
+        &self,
+        plan: &Plan,
+        cancel: &Cancel,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<BatchResult, CoreError> {
         let analysis = policy::analyze(plan);
         if !analysis.report.violations.is_empty() {
             return Err(CoreError::PolicyViolation(analysis.report.violations));
@@ -104,11 +270,16 @@ impl Engine {
         let snapshot: Vec<Option<Stat>> = analysis
             .ops
             .iter()
-            .map(|p| p.backing.as_deref().and_then(|path| fsops::stat(path).ok()))
+            .zip(&plan.operations)
+            .map(|(p, op)| {
+                let now = || p.backing.as_deref().and_then(|path| fsops::stat(path).ok());
+                op.source_stat.map(Stat::from).or_else(now)
+            })
             .collect();
 
         let now_ms = unix_time().as_millis() as i64;
         let batch_id = new_batch_id(now_ms);
+        let _mark = self.mark_running();
         self.running().insert(batch_id.clone());
         let _running = Running(self, &batch_id);
         let rows: Vec<NewOp> = plan
@@ -141,7 +312,14 @@ impl Engine {
             // Without a journal nothing could be undone, so stop changing files.
             let mut outcome = match &journal_error {
                 Some(error) => Outcome::skipped("journal_unavailable", error),
-                None => self.run(op, planned, snapshot[i]),
+                None if cancel.requested() => {
+                    let path = current.map(|p| p.display().to_string());
+                    Outcome::skipped("cancelled", path.unwrap_or_default())
+                }
+                None => {
+                    let start = |inverse: &Inverse| self.journal.start_op(&batch_id, i, inverse);
+                    self.run(op, planned, snapshot[i], cancel, &start)
+                }
             };
             if journal_error.is_none() {
                 let (status, message) = (outcome.status, outcome.message.as_deref());
@@ -180,7 +358,15 @@ impl Engine {
         })
     }
 
-    fn run(&self, op: &Operation, planned: &Planned, before: Option<Stat>) -> Outcome {
+    /// `start` is called right before files change.
+    fn run(
+        &self,
+        op: &Operation,
+        planned: &Planned,
+        before: Option<Stat>,
+        cancel: &Cancel,
+        start: &dyn Fn(&Inverse) -> Result<(), CoreError>,
+    ) -> Outcome {
         if let Some(conflict) = &planned.conflict {
             return Outcome::skipped(&conflict.code, &conflict.message);
         }
@@ -227,75 +413,81 @@ impl Engine {
             return Outcome::skipped("target_exists", target.display());
         }
 
-        let created_dirs = match planned
-            .target
-            .as_deref()
-            .map(fsops::create_parents)
-            .transpose()
-        {
-            Ok(dirs) => dirs.unwrap_or_default(),
-            Err(e) => return Outcome::failed(format!("parent folder could not be created: {e}")),
+        let parents = planned.target.as_deref().map(fsops::missing_parents);
+        let inverse = Inverse {
+            action: match op.kind {
+                OpKind::Mkdir => Action::RemoveDir,
+                OpKind::Copy => Action::TrashCopy,
+                OpKind::Move | OpKind::Rename => Action::MoveBack,
+                OpKind::Trash => Action::RestoreFromTrash,
+            },
+            created_dirs: parents.unwrap_or_default(),
+            trashed_at: (op.kind == OpKind::Trash).then(|| unix_time().as_secs() as i64),
+            found: None,
         };
-        let mut outcome = self.apply(op.kind, planned);
-        match &mut outcome.inverse {
-            Some(inverse) => inverse.created_dirs = created_dirs,
-            None => fsops::remove_empty_dirs(&created_dirs),
+        if let Err(e) = start(&inverse) {
+            return Outcome::skipped("journal_unavailable", e);
+        }
+        if let Err(e) = fsops::create_dirs(&inverse.created_dirs) {
+            return Outcome::failed(format!("parent folder could not be created: {e}"));
+        }
+        let outcome = self.apply(op.kind, planned, &inverse, cancel);
+        if outcome.inverse.is_none() {
+            fsops::remove_empty_dirs(&inverse.created_dirs);
         }
         outcome
     }
 
-    fn apply(&self, kind: OpKind, planned: &Planned) -> Outcome {
-        let inverse = |action, trashed_at| {
-            Some(Inverse {
-                action,
-                created_dirs: Vec::new(),
-                trashed_at,
-            })
-        };
+    fn apply(
+        &self,
+        kind: OpKind,
+        planned: &Planned,
+        inverse: &Inverse,
+        cancel: &Cancel,
+    ) -> Outcome {
+        let done = || Outcome::done(Some(inverse.clone()));
         match (kind, planned.source.as_deref(), planned.target.as_deref()) {
             (OpKind::Mkdir, _, Some(target)) => match std::fs::create_dir(target) {
-                Ok(()) => Outcome::done(inverse(Action::RemoveDir, None)),
+                Ok(()) => done(),
                 Err(e) => Outcome::failed(e),
             },
             (OpKind::Rename, Some(source), Some(target)) => {
                 match fsops::rename_noreplace(source, target) {
-                    Ok(()) => Outcome::done(inverse(Action::MoveBack, None)),
+                    Ok(()) => done(),
                     Err(e) => Outcome::failed(e),
                 }
             }
             (OpKind::Move, Some(source), Some(target)) => {
-                match fsops::move_item(&*self.trash, source, target) {
-                    Ok(()) => Outcome::done(inverse(Action::MoveBack, None)),
-                    Err(e) => Outcome::failed(e),
+                match fsops::move_item(&*self.trash, source, target, cancel) {
+                    Ok(()) => done(),
+                    Err(e) => Outcome::stopped(e, source),
                 }
             }
-            (OpKind::Copy, Some(source), Some(target)) => match fsops::copy_tree(source, target) {
-                Ok(copied) => match copied.skipped_links.as_slice() {
-                    [] => Outcome::done(inverse(Action::TrashCopy, None)),
-                    [(link, why), ..] if link == source => {
-                        Outcome::skipped("link_not_copied", format!("{}: {why}", link.display()))
-                    }
-                    links @ [(link, why), ..] => Outcome {
-                        message: Some(format!(
-                            "links_not_copied: {} link(s), first {}: {why}",
-                            links.len(),
-                            link.display()
-                        )),
-                        ..Outcome::done(inverse(Action::TrashCopy, None))
+            (OpKind::Copy, Some(source), Some(target)) => {
+                match fsops::copy_tree(source, target, cancel) {
+                    Ok(copied) => match copied.skipped_links.as_slice() {
+                        [] => done(),
+                        [(link, why), ..] if link == source => Outcome::skipped(
+                            "link_not_copied",
+                            format!("{}: {why}", link.display()),
+                        ),
+                        links @ [(link, why), ..] => Outcome {
+                            message: Some(format!(
+                                "links_not_copied: {} link(s), first {}: {why}",
+                                links.len(),
+                                link.display()
+                            )),
+                            ..done()
+                        },
                     },
-                },
+                    Err(e) => Outcome::stopped(e, source),
+                }
+            }
+            (OpKind::Trash, Some(source), _) => match self.trash.trash(source) {
+                Ok(()) if self.trash.can_restore() => done(),
+                Ok(()) => Outcome::done(None),
                 Err(e) => Outcome::failed(e),
             },
-            (OpKind::Trash, Some(source), _) => {
-                let now = unix_time().as_secs() as i64;
-                match self.trash.trash(source) {
-                    Ok(()) if self.trash.can_restore() => {
-                        Outcome::done(inverse(Action::RestoreFromTrash, Some(now)))
-                    }
-                    Ok(()) => Outcome::done(None),
-                    Err(e) => Outcome::failed(e),
-                }
-            }
             _ => Outcome::failed("operation is missing a path"),
         }
     }
@@ -307,11 +499,22 @@ impl Engine {
         batch_id: &str,
         on_progress: &mut dyn FnMut(Progress),
     ) -> Result<BatchResult, CoreError> {
+        self.undo_until(batch_id, &Cancel::default(), on_progress)
+    }
+
+    /// Like [`Engine::undo`]. What is left when `cancel` stops it can be undone later.
+    pub fn undo_until(
+        &self,
+        batch_id: &str,
+        cancel: &Cancel,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> Result<BatchResult, CoreError> {
         if self.running().contains(batch_id) {
             return Err(CoreError::BatchRunning(batch_id.into()));
         }
-        let ops = self.journal.done_ops(batch_id)?;
+        let _mark = self.mark_running();
         self.journal.claim_undo(batch_id)?;
+        let ops = self.journal.done_ops(batch_id)?;
 
         let total = ops.len();
         let mut results = Vec::with_capacity(total);
@@ -324,7 +527,17 @@ impl Engine {
                 total,
                 current: current.map(|p| p.to_string_lossy().into_owned()),
             });
-            let outcome = self.take_back(op, &mut cache);
+            if cancel.requested() {
+                let path = current.map(|p| p.display().to_string());
+                let outcome = Outcome::skipped("cancelled", path.unwrap_or_default());
+                results.push(OpResult {
+                    op_id: op.op_id.clone(),
+                    status: outcome.status,
+                    message: outcome.message,
+                });
+                continue;
+            }
+            let outcome = self.take_back(op, &mut cache, cancel);
             // Best effort: the claim above already guarantees that nothing is undone twice.
             let _ = self.journal.finish_undo_op(
                 batch_id,
@@ -338,7 +551,8 @@ impl Engine {
                 message: outcome.message,
             });
         }
-        let retry = !results.iter().any(|r| r.status == OpStatus::Done);
+        let retry = results.iter().any(OpResult::cancelled)
+            || !results.iter().any(|r| r.status == OpStatus::Done);
         if retry {
             self.journal.release_undo(batch_id)?;
         }
@@ -355,7 +569,7 @@ impl Engine {
         })
     }
 
-    fn take_back(&self, op: &DoneOp, cache: &mut TrashCache) -> Outcome {
+    fn take_back(&self, op: &DoneOp, cache: &mut TrashCache, cancel: &Cancel) -> Outcome {
         let Some(inverse) = &op.inverse else {
             return Outcome::skipped("not_restorable", "not restorable on this platform");
         };
@@ -378,7 +592,10 @@ impl Engine {
                 if original.parent().is_some_and(|parent| !parent.is_dir()) {
                     return Outcome::skipped("parent_missing", original.display());
                 }
-                fsops::move_item(&*self.trash, current, original)
+                match fsops::move_item(&*self.trash, current, original, cancel) {
+                    Err(fail) => return Outcome::stopped(fail, current),
+                    Ok(()) => Ok(()),
+                }
             }
             (Action::TrashCopy, _, Some(copy)) => {
                 if !fsops::occupied(copy) {
@@ -387,14 +604,22 @@ impl Engine {
                 // A file copy keeps the source's size and mtime. If either differs, somebody has
                 // worked on the copy since, and taking it back would throw that work away.
                 if let (Some((size, mtime)), Ok(now)) = (op.source_stat, fsops::stat(copy)) {
-                    // Two seconds: FAT-family volumes round the time they store.
-                    const SLACK_NS: i64 = 2_000_000_000;
                     let edited = now.kind == Kind::File
                         && (now.size != size
                             || now.mtime_ns.is_none_or(|m| (m - mtime).abs() > SLACK_NS));
                     if edited {
                         return Outcome::skipped("changed", copy.display());
                     }
+                }
+                self.trash.trash(copy)
+            }
+            (Action::TrashIncomplete, _, Some(copy)) => {
+                if !fsops::occupied(copy) {
+                    return Outcome::skipped("source_missing", copy.display());
+                }
+                // Somebody may have finished the copy by hand.
+                if inverse.found.is_none() || fsops::measure(copy).ok() != inverse.found {
+                    return Outcome::skipped("changed", copy.display());
                 }
                 self.trash.trash(copy)
             }
@@ -428,6 +653,60 @@ impl Engine {
                 Outcome::done(None)
             }
             Err(e) => Outcome::failed(e),
+        }
+    }
+}
+
+/// Looks at the files to find out how far an operation got. When it started, nothing was at the
+/// target.
+fn trace(op: &Operation, source: Option<&Path>, target: Option<&Path>) -> Trace {
+    let there = |path: Option<&Path>| path.is_some_and(fsops::occupied);
+    match op.kind {
+        OpKind::Mkdir if there(target) => Trace::Done,
+        OpKind::Mkdir => Trace::Nothing,
+        OpKind::Trash if there(source) => Trace::Nothing,
+        OpKind::Trash => Trace::Done,
+        OpKind::Copy => match target.and_then(|t| fsops::stat(t).ok()) {
+            None => Trace::Nothing,
+            Some(copy) if copy.kind == Kind::Link => Trace::Done,
+            // The time is set last, so a file that has the right one is complete.
+            Some(copy)
+                if copy.kind == Kind::File
+                    && op.source_stat.is_some_and(|source| {
+                        source.size == copy.size
+                            && source
+                                .mtime_ns
+                                .zip(copy.mtime_ns)
+                                .is_some_and(|(a, b)| (a - b).abs() <= SLACK_NS)
+                    }) =>
+            {
+                Trace::Done
+            }
+            Some(_) => Trace::Incomplete,
+        },
+        OpKind::Move | OpKind::Rename => {
+            let (Some(from), Some(to)) = (source, target) else {
+                return Trace::Nothing;
+            };
+            // Both names find the item, so look at how it is spelled.
+            if policy::is_case_only_rename(from, to) {
+                let spelled = to.parent().and_then(|dir| std::fs::read_dir(dir).ok());
+                let done = spelled
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|item| Some(item.file_name().as_os_str()) == to.file_name());
+                return if done { Trace::Done } else { Trace::Nothing };
+            }
+            match (fsops::occupied(from), fsops::occupied(to)) {
+                (false, true) => Trace::Done,
+                (false, false) => Trace::Lost,
+                (true, true) if op.kind == OpKind::Move && !paths::same_volume(from, to) => {
+                    Trace::Incomplete
+                }
+                // On one volume a move is a single step, so what is at the target is not ours.
+                (true, _) => Trace::Nothing,
+            }
         }
     }
 }

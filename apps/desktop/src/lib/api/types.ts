@@ -31,6 +31,8 @@ export interface Operation {
   source: string | null;
   target: string | null;
   reason: string | null;
+  /** Set by the GPUI app only. mtimeNs does not fit into a number without loss. */
+  sourceStat?: { size: number; mtimeNs: number | null } | null;
 }
 
 export type Origin = 'user' | 'ai' | 'mcp';
@@ -41,6 +43,7 @@ export interface Plan {
   command: string | null;
   scopeRoots: string[];
   operations: Operation[];
+  resumes?: string | null;
 }
 
 export type Risk = 'low' | 'medium' | 'high';
@@ -83,6 +86,7 @@ export interface BatchSummary {
   doneCount: number;
   failedCount: number;
   undoable: boolean;
+  undoableCount?: number;
   undone: boolean;
 }
 

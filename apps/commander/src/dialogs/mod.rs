@@ -3,4 +3,5 @@ pub mod ask;
 pub mod confirm;
 pub mod progress;
 pub mod prompt;
+pub mod recover;
 pub mod result;

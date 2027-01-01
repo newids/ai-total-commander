@@ -6,7 +6,7 @@ follows the Svelte app in `apps/desktop/src`.
 | Path | Contents |
 | --- | --- |
 | `app.rs` | `Commander`: the state, panes, tabs, focus, key handling, running commands |
-| `flow.rs` | From a plan to its result. The only code that calls `Engine::execute` or `undo` |
+| `flow.rs` | From a plan to its result, and recovery at startup. The only code that calls `Engine::execute_until` or `undo_until` |
 | `commands.rs`, `keymap.rs` | The command registry; key chords as text |
 | `features/*.rs` | One file per feature |
 | `ui/` | `modal` (dialogs), `input`, `widgets`, `list` (virtualized), `picker` (search and choose) |

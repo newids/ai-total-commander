@@ -1,5 +1,6 @@
 //! UI-independent core of Commander AI. A caller hands over a [`Plan`]; the [`Engine`] validates it
 //! against the policy, executes it, journals every step and can undo it.
+mod cancel;
 mod engine;
 mod error;
 mod fsops;
@@ -13,6 +14,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
+pub use cancel::Cancel;
 pub use engine::Engine;
 pub use error::CoreError;
 pub use listing::{home_dir, list_dir, read_text_preview, roots};

@@ -10,7 +10,7 @@ use gpui::{
 use crate::i18n::{issue_text, t, tf};
 use crate::icons::icon;
 use crate::paths::{common_parent, dirname};
-use crate::plan::{is_blocked, issues_by_op, kind_text, main_kind, op_name};
+use crate::plan::{is_blocked, issues_by_op, kind_text, kinds, op_name};
 use crate::theme::theme;
 use crate::ui::modal::{Frame, Modal};
 use crate::ui::widgets::{Kind, Press, button, cut};
@@ -20,12 +20,12 @@ const SHOWN: usize = 6;
 
 /// Approval of a plan, in two steps when the risk is high.
 pub struct ConfirmDialog {
-    kind: OpKind,
+    kinds: Vec<OpKind>,
     report: PlanReport,
     second: bool,
     names: HashMap<String, String>,
-    /// Names of what will really run.
-    live: Vec<String>,
+    /// Names of what will really run, and what happens to them if the plan is not all of one kind.
+    live: Vec<(String, String)>,
     place: String,
     reply: Option<Sender<()>>,
     /// Go on, cancel.
@@ -40,18 +40,20 @@ impl ConfirmDialog {
         reply: Sender<()>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let kind = main_kind(plan);
+        let kinds = kinds(plan);
         let conflicts = issues_by_op(&report.conflicts);
         let live = plan.operations.iter().filter(|o| !conflicts.contains_key(&o.id));
         let targets: Vec<_> = plan.operations.iter().filter_map(|o| o.target.as_deref()).collect();
         let place = match targets[..] {
-            [only] if kind == OpKind::Mkdir => dirname(only).unwrap_or(only).to_string(),
+            [only] if kinds == [OpKind::Mkdir] => dirname(only).unwrap_or(only).to_string(),
             [] => common_parent(plan.operations.iter().filter_map(|o| o.source.as_deref())),
             _ => common_parent(targets),
         };
         Self {
-            kind,
-            live: live.map(|o| op_name(o).to_string()).collect(),
+            live: live
+                .map(|o| (op_name(o).to_string(), if kinds.len() > 1 { kind_text(o.kind) } else { String::new() }))
+                .collect(),
+            kinds,
             names: plan.operations.iter().map(|o| (o.id.clone(), op_name(o).to_string())).collect(),
             place,
             report,
@@ -59,6 +61,10 @@ impl ConfirmDialog {
             reply: Some(reply),
             focus: [cx.focus_handle(), cx.focus_handle()],
         }
+    }
+
+    fn action(&self) -> String {
+        self.kinds.iter().map(|kind| kind_text(*kind)).collect::<Vec<_>>().join(", ")
     }
 
     fn can_run(&self) -> bool {
@@ -87,7 +93,7 @@ impl EventEmitter<DismissEvent> for ConfirmDialog {}
 
 impl Modal for ConfirmDialog {
     fn frame(&self, _: &App) -> Frame {
-        Frame::new(if self.second { t("confirm.highTitle") } else { kind_text(self.kind) })
+        Frame::new(if self.second { t("confirm.highTitle") } else { self.action() })
     }
 
     fn stops(&self, _: &App) -> Vec<FocusHandle> {
@@ -111,7 +117,7 @@ impl Modal for ConfirmDialog {
 
     fn body(&mut self, _: &mut Window, _: &mut Context<Self>) -> AnyElement {
         let c = theme();
-        let action = kind_text(self.kind);
+        let action = self.action();
         let column = div().flex().flex_col().gap(px(8.));
         let notice = |name, color, text: String| {
             div().flex().items_center().gap(px(6.)).text_color(color).child(icon(name, 14., color)).child(text)
@@ -131,7 +137,7 @@ impl Modal for ConfirmDialog {
                 .child(div().w(px(100.)).flex_none().text_color(c.dim).child(label))
                 .child(div().flex_1().min_w_0().child(value))
         };
-        let place = t(if self.kind == OpKind::Trash { "confirm.from" } else { "confirm.to" });
+        let place = t(if self.kinds == [OpKind::Trash] { "confirm.from" } else { "confirm.to" });
         let conflicts = &self.report.conflicts;
         column
             .when(self.second, |el| {
@@ -156,7 +162,7 @@ impl Modal for ConfirmDialog {
                 if self.live.is_empty() {
                     el.child(t("confirm.nothing"))
                 } else {
-                    el.child(list(self.live.iter().map(|name| (name.clone(), String::new())), self.live.len()))
+                    el.child(list(self.live.iter().cloned(), self.live.len()))
                 }
             })
             .when(!conflicts.is_empty(), |el| {
@@ -164,7 +170,7 @@ impl Modal for ConfirmDialog {
                 let items = conflicts.iter().map(|c| (self.name(&c.op_id), issue_text(c)));
                 el.child(notice("conflict", c.warn, text)).child(list(items, conflicts.len()))
             })
-            .when(self.kind == OpKind::Trash, |el| {
+            .when(self.kinds.contains(&OpKind::Trash), |el| {
                 el.child(div().text_color(c.dim).child(t("confirm.trashNote")))
             })
             .into_any_element()
@@ -172,7 +178,7 @@ impl Modal for ConfirmDialog {
 
     fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let can_run = self.can_run();
-        let action = kind_text(self.kind);
+        let action = self.action();
         let label = if self.second {
             tf("confirm.run", &[("action", action.into()), ("n", self.live.len().into())])
         } else if self.report.risk == Risk::High {

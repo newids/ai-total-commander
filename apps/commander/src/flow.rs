@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cmdr_core::{BatchResult, BatchSummary, CoreError, Engine, Entry, OpKind, OpStatus, Plan, PlanReport, Progress};
+use cmdr_core::{
+    BatchResult, BatchSummary, Cancel, CoreError, Engine, Entry, OpKind, OpResult, OpStatus, Plan, PlanReport, Progress,
+};
 use futures::channel::oneshot;
 use futures::future::{Either, select};
 use gpui::{AppContext, Context, Task, Window};
@@ -14,6 +16,7 @@ use crate::dialogs::ask::AskDialog;
 use crate::dialogs::confirm::ConfirmDialog;
 use crate::dialogs::progress::{Current, ProgressDialog};
 use crate::dialogs::prompt::PromptDialog;
+use crate::dialogs::recover::RecoverDialog;
 use crate::dialogs::result::ResultDialog;
 use crate::format::format_date;
 use crate::i18n::{issue_text, t, tf};
@@ -54,6 +57,17 @@ impl Commander {
         cx.background_spawn(async move { Ok(engine.validate(&plan)) })
     }
 
+    /// Checks a new plan in the background, and notes in it what its files look like now.
+    fn prepare(&self, mut plan: Plan, cx: &mut Context<Self>) -> Task<Result<(Plan, PlanReport), String>> {
+        let Some(engine) = self.engine() else {
+            return Task::ready(Err(t("issue.journal_unavailable")));
+        };
+        cx.background_spawn(async move {
+            let report = engine.prepare(&mut plan);
+            Ok((plan, report))
+        })
+    }
+
     /// The standard flow: checks, asks for approval, runs, reports and reloads the panes.
     pub fn submit(&mut self, plan: Plan, how: Submit, window: &mut Window, cx: &mut Context<Self>) {
         if plan.operations.is_empty() {
@@ -61,13 +75,13 @@ impl Commander {
         }
         // So that a second key press does not submit twice.
         self.busy = true;
-        let report = self.validate(&plan, cx);
+        let prepared = self.prepare(plan, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let report = report.await;
+            let prepared = prepared.await;
             let approved = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                let report = match report {
-                    Ok(report) => report,
+                let (plan, report) = match prepared {
+                    Ok(prepared) => prepared,
                     Err(e) => {
                         this.say(e, true, cx);
                         return None;
@@ -101,10 +115,10 @@ impl Commander {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<String>> {
-        let report = self.validate(&plan, cx);
+        let prepared = self.prepare(plan, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let report = match report.await {
-                Ok(report) => report,
+            let (plan, report) = match prepared.await {
+                Ok(prepared) => prepared,
                 Err(e) => return Some(e),
             };
             if let Some(issue) = report.violations.first().or(report.conflicts.first()) {
@@ -228,14 +242,14 @@ impl Commander {
     fn execute(&mut self, plan: Plan, focus_name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let names = plan.operations.iter().map(|o| (o.id.clone(), op_name(o).to_string())).collect();
         let total = plan.operations.len();
-        let work = move |engine: &Engine, report: Report| engine.execute(&plan, report);
+        let work = move |engine: &Engine, cancel: &Cancel, report: Report| engine.execute_until(&plan, cancel, report);
         self.work(t("progress.title"), total, work, names, focus_name, false, window, cx);
     }
 
     /// Asks, then takes back a batch from the history.
     pub fn undo(&mut self, batch: BatchSummary, window: &mut Window, cx: &mut Context<Self>) {
         let time = format_date(Some(batch.timestamp_ms));
-        let mut body = tf("undo.body", &[("time", time.into()), ("n", batch.done_count.into())]);
+        let mut body = tf("undo.body", &[("time", time.into()), ("n", batch.undoable_count.into())]);
         if let Some(command) = &batch.command {
             body = format!("{command}\n{body}");
         }
@@ -245,10 +259,65 @@ impl Commander {
                 return;
             }
             this.update_in(cx, |this, window, cx| {
-                let work = move |engine: &Engine, report: Report| engine.undo(&batch.batch_id, report);
+                let work = move |engine: &Engine, cancel: &Cancel, report: Report| {
+                    engine.undo_until(&batch.batch_id, cancel, report)
+                };
                 this.work(t("progress.undo"), 0, work, HashMap::new(), None, true, window, cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    // ---- after the app ended in the middle of a batch ----
+
+    /// Looks for a batch that was cut off. One question at a time: the newest first, the others at
+    /// the next start.
+    pub fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine() else { return };
+        let found = cx.background_spawn(async move { engine.recover() });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = found.await;
+            this.update_in(cx, |this, window, cx| match found.map(|all| all.into_iter().next()) {
+                Ok(Some(found)) => {
+                    this.open_modal(window, cx, |_, cx| RecoverDialog::new(found, cx));
+                }
+                Ok(None) => {}
+                Err(e) => this.say(result_error(&e), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows what an interrupted batch has left to do. Cancelling the preview asks again.
+    pub fn resume(&mut self, batch_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine().filter(|_| !self.busy && self.preview.is_none()) else { return };
+        let plan = cx.background_spawn(async move { engine.resume_plan(&batch_id) });
+        cx.spawn_in(window, async move |this, cx| {
+            let plan = plan.await;
+            this.update_in(cx, |this, window, cx| match plan {
+                Ok(mut plan) => {
+                    for o in plan.operations.iter_mut().filter(|o| o.id.ends_with("-incomplete")) {
+                        o.reason = Some(t("recover.incomplete"));
+                    }
+                    let again: Continuation = Box::new(|app, window, cx| app.recover(window, cx));
+                    this.submit(plan, Submit { on_cancel: Some(again), ..Submit::preview() }, window, cx);
+                }
+                Err(e) => this.say(result_error(&e), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn leave_interrupted(&mut self, batch_id: String, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine() else { return };
+        let done = cx.background_spawn(async move { engine.dismiss(&batch_id) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = done.await {
+                this.update(cx, |this, cx| this.say(result_error(&e), true, cx)).ok();
+            }
         })
         .detach();
     }
@@ -285,7 +354,7 @@ impl Commander {
         &mut self,
         label: String,
         total: usize,
-        work: impl FnOnce(&Engine, Report) -> Result<BatchResult, CoreError> + Send + 'static,
+        work: impl FnOnce(&Engine, &Cancel, Report) -> Result<BatchResult, CoreError> + Send + 'static,
         names: HashMap<String, String>,
         focus_name: Option<String>,
         undo: bool,
@@ -299,8 +368,10 @@ impl Commander {
         cx.notify();
         let progress = Arc::new(Mutex::new(Current { done: 0, total, current: None }));
         let shared = progress.clone();
+        let cancel = Cancel::default();
+        let stop = cancel.clone();
         let job = cx.background_spawn(async move {
-            work(&engine, &mut |p: Progress| {
+            work(&engine, &stop, &mut |p: Progress| {
                 if let Ok(mut now) = shared.lock() {
                     *now = Current { done: p.done, total: p.total, current: p.current };
                 }
@@ -313,7 +384,7 @@ impl Commander {
                 Either::Left((result, _)) => result,
                 Either::Right((_, job)) => {
                     let dialog = this.update_in(cx, |this, window, cx| {
-                        this.open_modal(window, cx, |_, cx| ProgressDialog::new(label, progress, cx)).entity_id()
+                        this.open_modal(window, cx, |_, cx| ProgressDialog::new(label, progress, cancel, cx)).entity_id()
                     });
                     let result = job.await;
                     this.update_in(cx, |this, window, cx| {
@@ -363,8 +434,13 @@ impl Commander {
         } else if !undo {
             text += &format!(" ({})", t("msg.notUndoable"));
         }
+        let cancelled = result.results.iter().filter(|r| OpResult::cancelled(r)).count();
+        if cancelled > 0 {
+            text = format!("{}. {text}", t("result.stopped"));
+        }
         self.say(text, failed > 0, cx);
-        if skipped + failed > 0 {
+        // The person knows why the cancelled ones did not run.
+        if skipped + failed > cancelled {
             self.open_modal(window, cx, |_, cx| ResultDialog::new(result, names, cx));
         }
     }

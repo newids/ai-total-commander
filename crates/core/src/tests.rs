@@ -169,6 +169,7 @@ fn raw(kind: OpKind, source: Option<String>, target: Option<String>) -> Operatio
         source,
         target,
         reason: None,
+        source_stat: None,
     }
 }
 
@@ -179,6 +180,7 @@ fn plan(origin: Origin, operations: Vec<Operation>) -> Plan {
         command: Some("test".into()),
         scope_roots: vec![],
         operations,
+        resumes: None,
     }
 }
 
@@ -390,7 +392,7 @@ fn primitives_refuse_an_existing_target() {
     f.write("b", "b");
     let (a, b) = (PathBuf::from(f.p("a")), PathBuf::from(f.p("b")));
     assert!(fsops::rename_noreplace(&a, &b).is_err());
-    assert!(fsops::copy_tree(&a, &b).is_err());
+    assert!(fsops::copy_tree(&a, &b, &Cancel::default()).is_err());
     assert_eq!((f.read("a"), f.read("b")), ("a".into(), "b".into()));
 }
 
@@ -552,11 +554,13 @@ fn move_across_volumes_copies_then_trashes() {
     };
     let (from, to) = (PathBuf::from(f.p("d")), PathBuf::from(f.p("moved")));
     let before = f.tree();
-    let error = fsops::move_across(&bin(true, "t1"), &from, &to).unwrap_err();
+    let error = fsops::move_across(&bin(true, "t1"), &from, &to, &Cancel::default())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("trash"), "{error}");
     assert_eq!(f.tree(), before, "a failed move leaves no copy behind");
     let trash = bin(false, "t2");
-    fsops::move_across(&trash, &from, &to).unwrap();
+    fsops::move_across(&trash, &from, &to, &Cancel::default()).unwrap();
     assert!(!f.has("d"));
     assert_eq!(f.read("moved/e/y"), "y");
     assert_eq!(trash.items.lock().unwrap().len(), 1);
@@ -1000,4 +1004,384 @@ fn undo_keeps_a_copy_that_was_edited_afterwards() {
     assert!(message(&undone, 1).starts_with("changed"));
     assert!(!fx.has("b-copy.txt"));
     assert_eq!(fx.read("a-copy.txt"), "edited after the copy");
+}
+
+// ---- cancelling
+
+#[test]
+fn cancelling_keeps_what_is_done_and_skips_the_rest() {
+    let f = Fixture::new();
+    for name in ["a", "b", "c"] {
+        f.write(name, name);
+    }
+    let before = f.tree();
+    let cancel = Cancel::default();
+    let ops = ["a", "b", "c"].map(|n| f.op(Rename, n, &format!("{n}2")));
+    let batch = f
+        .engine
+        .execute_until(&user(ops.to_vec()), &cancel, &mut |p| {
+            if p.done == 1 {
+                cancel.request();
+            }
+        })
+        .unwrap();
+    // The request came after the check for the second operation's turn, before it started.
+    assert_eq!(statuses(&batch), [Done, Skipped, Skipped]);
+    assert!(batch.undoable && batch.results[1..].iter().all(OpResult::cancelled));
+    assert!(f.has("a2") && f.has("b") && f.has("c"));
+    assert!(f.engine.recover().unwrap().is_empty());
+    f.undo(&batch);
+    assert_eq!(f.tree(), before);
+}
+
+#[test]
+fn cancelling_inside_a_copy_removes_the_incomplete_part() {
+    let f = Fixture::new();
+    f.write("d/x", "x");
+    f.write("d/e/y", "y");
+    let before = f.tree();
+    let cancel = Cancel::default();
+    cancel.request();
+    let (from, to) = (PathBuf::from(f.p("d")), PathBuf::from(f.p("copy")));
+    let stopped = fsops::copy_tree(&from, &to, &cancel);
+    assert!(matches!(stopped, Err(fsops::Fail::Cancelled)));
+    assert_eq!(f.tree(), before);
+
+    // In the middle of one big file. Sparse, so that it costs no space.
+    let big = fs::File::create(f.p("big")).unwrap();
+    big.set_len(8 << 30).unwrap();
+    let cancel = Cancel::default();
+    let (started, copy) = (std::time::Instant::now(), PathBuf::from(f.p("big2")));
+    let (stopped, seen) = std::thread::scope(|s| {
+        let job = s.spawn(|| fsops::copy_tree(Path::new(&f.p("big")), &copy, &cancel));
+        while !copy.exists() && !job.is_finished() {
+            std::thread::yield_now();
+        }
+        let seen = !job.is_finished();
+        cancel.request();
+        (job.join().unwrap(), seen)
+    });
+    // A filesystem that clones may be faster than the request.
+    if seen && stopped.is_err() {
+        assert!(matches!(stopped, Err(fsops::Fail::Cancelled)));
+        assert!(!copy.exists() && f.has("big"));
+        assert!(started.elapsed().as_secs() < 10);
+    }
+}
+
+#[test]
+fn a_cancelled_undo_can_be_finished_later() {
+    let f = Fixture::new();
+    f.write("a", "a");
+    f.write("b", "b");
+    let before = f.tree();
+    let batch = f.run(&user(vec![
+        f.op(Rename, "a", "a2"),
+        f.op(Rename, "b", "b2"),
+    ]));
+    let cancel = Cancel::default();
+    let half = f
+        .engine
+        .undo_until(&batch.batch_id, &cancel, &mut |p| {
+            if p.done == 1 {
+                cancel.request();
+            }
+        })
+        .unwrap();
+    assert_eq!(statuses(&half), [Done, Skipped]);
+    assert!(half.undoable && f.has("a2") && f.has("b"));
+    let summary = f.engine.history(1).unwrap().remove(0);
+    assert_eq!((summary.undoable, summary.undoable_count), (true, 1));
+    assert_eq!(statuses(&f.undo(&batch)), [Done]);
+    assert_eq!(f.tree(), before);
+}
+
+// ---- changes after the plan was made
+
+#[test]
+fn a_file_that_changed_since_the_plan_was_made_is_skipped() {
+    let f = Fixture::new();
+    f.write("a", "a");
+    f.write("b", "b");
+    let mut plan = f.ai(vec![
+        f.op(Rename, "a", "tmp"),
+        f.op(Rename, "tmp", "a2"),
+        f.op(Trash, "b", ""),
+    ]);
+    assert!(f.engine.prepare(&mut plan).conflicts.is_empty());
+    // The second one gets its file from the first.
+    assert_eq!(plan.operations[1].source_stat.unwrap().size, 1);
+    f.write("b", "edited while the preview was open");
+    let report = f.engine.validate(&plan);
+    assert_eq!(codes(&report.conflicts), ["changed"]);
+    // Preparing again does not accept the change.
+    assert_eq!(codes(&f.engine.prepare(&mut plan).conflicts), ["changed"]);
+    let batch = f.run(&plan);
+    assert_eq!(statuses(&batch), [Done, Done, Skipped]);
+    assert!(f.has("a2") && f.has("b"));
+}
+
+// ---- recovery
+
+/// Runs the plan until `stop` says that the app dies, and opens the journal again.
+fn crash(f: Fixture, plan: &Plan, stop: impl Fn(&Progress) -> bool) -> Fixture {
+    let run = std::panic::AssertUnwindSafe(|| {
+        f.engine.execute(plan, &mut |p| {
+            // Not a panic message that looks like a failed test.
+            if stop(&p) {
+                std::panic::resume_unwind(Box::new("crash"));
+            }
+        })
+    });
+    assert!(std::panic::catch_unwind(run).is_err());
+    reopen(f)
+}
+
+fn reopen(f: Fixture) -> Fixture {
+    let Fixture { dir, engine } = f;
+    drop(engine);
+    let trash = FakeTrash {
+        dir: dir.path().join("trash"),
+        items: Mutex::default(),
+        restorable: true,
+        broken: false,
+    };
+    let engine = Engine::open_with(&dir.path().join("data"), Box::new(trash)).unwrap();
+    Fixture { dir, engine }
+}
+
+/// Makes operation `seq` of the only batch look as if the app had died while it ran.
+fn cut_off(f: &Fixture, seq: usize, action: &str) {
+    let db = rusqlite::Connection::open(f.dir.path().join("data/journal.db")).unwrap();
+    db.execute_batch("UPDATE batches SET finished = 0").unwrap();
+    let inverse = format!(r#"{{"action":"{action}","createdDirs":[],"trashedAt":null}}"#);
+    db.execute(
+        "UPDATE ops SET status = CASE seq WHEN ?1 THEN 'running' ELSE 'pending' END,
+            inverse = CASE seq WHEN ?1 THEN ?2 END WHERE seq >= ?1",
+        rusqlite::params![seq as i64, inverse],
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_interrupted_batch_can_be_continued() {
+    let f = Fixture::new();
+    for name in ["a", "b", "c"] {
+        f.write(name, name);
+    }
+    let before = f.tree();
+    let plan = f.ai(["a", "b", "c"]
+        .map(|n| f.op(Move, n, &format!("dir/{n}")))
+        .to_vec());
+    let f = crash(f, &plan, |p| p.done == 1);
+
+    let found = f.engine.recover().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (
+            found[0].batch.done_count,
+            found[0].remaining,
+            found[0].undoing
+        ),
+        (1, 2, false)
+    );
+    assert!(found[0].incomplete.is_none() && found[0].batch.undoable);
+    // Until something is decided, it is found again.
+    assert_eq!(f.engine.recover().unwrap().len(), 1);
+
+    f.write("c", "changed after the crash");
+    let rest = f.engine.resume_plan(&found[0].batch.batch_id).unwrap();
+    assert_eq!(
+        (rest.origin, &rest.scope_roots),
+        (Origin::Ai, &plan.scope_roots)
+    );
+    assert_eq!(codes(&f.engine.validate(&rest).conflicts), ["changed"]);
+    let second = f.run(&rest);
+    assert_eq!(statuses(&second), [Done, Skipped]);
+    assert!(f.engine.recover().unwrap().is_empty());
+
+    f.write("c", "c");
+    f.undo(&second);
+    f.engine
+        .undo(&found[0].batch.batch_id, &mut |_| {})
+        .unwrap();
+    assert_eq!(f.tree(), before);
+}
+
+#[test]
+fn an_interrupted_batch_can_be_undone_or_left() {
+    for undo in [true, false] {
+        let f = Fixture::new();
+        f.write("a", "a");
+        f.write("b", "b");
+        let before = f.tree();
+        let plan = user(vec![f.op(Rename, "a", "a2"), f.op(Rename, "b", "b2")]);
+        let f = crash(f, &plan, |p| p.done == 1);
+        let id = f.engine.recover().unwrap().remove(0).batch.batch_id;
+        if undo {
+            f.engine.undo(&id, &mut |_| {}).unwrap();
+            assert_eq!(f.tree(), before);
+        } else {
+            f.engine.dismiss(&id).unwrap();
+            assert!(f.engine.history(1).unwrap()[0].undoable);
+        }
+        assert!(f.engine.recover().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn the_operation_in_flight_is_judged_by_the_files() {
+    // Finished, but not written down.
+    let f = Fixture::new();
+    for name in ["a", "b", "c"] {
+        f.write(name, name);
+    }
+    let before = f.tree();
+    let all = [
+        (f.op(Rename, "a", "a2"), "moveBack"),
+        (f.op(Move, "a", "a2"), "moveBack"),
+        (f.op(Copy, "a", "a2"), "trashCopy"),
+        (f.op(Mkdir, "", "new"), "removeDir"),
+    ];
+    for (op, action) in all {
+        let f = Fixture::new();
+        for name in ["a", "b", "c"] {
+            f.write(name, name);
+        }
+        f.run(&user(
+            vec![op.clone()].into_iter().map(|o| f_op(&f, &o)).collect(),
+        ));
+        cut_off(&f, 0, action);
+        assert!(
+            f.engine.recover().unwrap().is_empty(),
+            "nothing is left to do"
+        );
+        let batch = f.engine.history(1).unwrap().remove(0);
+        assert_eq!((batch.done_count, batch.undoable), (1, true), "{op:?}");
+        f.engine.undo(&batch.batch_id, &mut |_| {}).unwrap();
+        assert_eq!(f.tree(), before, "{op:?}");
+    }
+
+    // Written down, but nothing had happened yet.
+    let batch = f.run(&user(vec![f.op(Rename, "a", "a2")]));
+    fs::rename(f.p("a2"), f.p("a")).unwrap();
+    cut_off(&f, 0, "moveBack");
+    // Somebody else's file, which a rename cannot have left there.
+    f.write("a2", "not ours");
+    let found = f.engine.recover().unwrap();
+    assert_eq!((found[0].remaining, found[0].batch.undoable), (1, false));
+    let rest = f.engine.resume_plan(&batch.batch_id).unwrap();
+    assert_eq!(
+        codes(&f.engine.validate(&rest).conflicts),
+        ["target_exists"]
+    );
+    assert_eq!(f.read("a2"), "not ours");
+}
+
+/// The same operation in the folder of another fixture.
+fn f_op(f: &Fixture, op: &Operation) -> Operation {
+    let name = |path: &Option<String>| {
+        let name = Path::new(path.as_deref()?).file_name()?.to_str()?;
+        Some(f.p(name))
+    };
+    raw(op.kind, name(&op.source), name(&op.target))
+}
+
+#[test]
+fn an_incomplete_copy_is_replaced_or_removed() {
+    for resume in [true, false] {
+        let f = Fixture::new();
+        f.write("src/one", "1");
+        f.write("src/two", "22");
+        let before = f.tree();
+        let batch = f.run(&user(vec![f.op(Copy, "src", "dst")]));
+        fs::write(f.p("dst/two"), "2").unwrap();
+        cut_off(&f, 0, "trashCopy");
+        let found = f.engine.recover().unwrap();
+        assert_eq!(found[0].incomplete.as_deref(), Some(f.p("dst").as_str()));
+        assert_eq!((found[0].remaining, found[0].batch.failed_count), (1, 1));
+        if resume {
+            let rest = f.engine.resume_plan(&batch.batch_id).unwrap();
+            let kinds: Vec<_> = rest.operations.iter().map(|o| o.kind).collect();
+            assert_eq!(kinds, [Trash, Copy]);
+            assert_eq!(statuses(&f.run(&rest)), [Done, Done]);
+            assert_eq!(f.read("dst/two"), "22");
+            // The first batch must not take the complete copy away.
+            let result = f.undo(&batch);
+            assert!(message(&result, 0).starts_with("changed"), "{result:?}");
+            assert_eq!(f.read("dst/two"), "22");
+        } else {
+            assert_eq!(statuses(&f.undo(&batch)), [Done]);
+            assert_eq!(f.tree(), before);
+        }
+    }
+}
+
+#[test]
+fn an_interrupted_undo_can_be_finished() {
+    let f = Fixture::new();
+    f.write("a", "a");
+    f.write("b", "b");
+    let before = f.tree();
+    let batch = f.run(&user(vec![
+        f.op(Rename, "a", "a2"),
+        f.op(Rename, "b", "b2"),
+    ]));
+    let run = std::panic::AssertUnwindSafe(|| {
+        f.engine.undo(&batch.batch_id, &mut |p| {
+            if p.done == 1 {
+                std::panic::resume_unwind(Box::new("crash"));
+            }
+        })
+    });
+    assert!(std::panic::catch_unwind(run).is_err());
+    let f = reopen(f);
+    let found = f.engine.recover().unwrap();
+    assert_eq!((found[0].undoing, found[0].remaining), (true, 1));
+    assert_eq!(statuses(&f.undo(&batch)), [Done]);
+    assert_eq!(f.tree(), before);
+    assert!(f.engine.recover().unwrap().is_empty());
+}
+
+#[test]
+fn a_batch_running_in_another_window_is_not_interrupted() {
+    let f = Fixture::new();
+    f.write("a", "a");
+    let other = Engine::open(&f.dir.path().join("data")).unwrap();
+    f.engine
+        .execute(&user(vec![f.op(Rename, "a", "b")]), &mut |p| {
+            if p.current.is_none() {
+                return;
+            }
+            assert!(other.recover().unwrap().is_empty());
+            assert!(matches!(
+                other.undo(&p.batch_id, &mut |_| {}),
+                Err(CoreError::BatchRunning(_))
+            ));
+        })
+        .unwrap();
+    assert!(other.history(1).unwrap()[0].undoable);
+}
+
+#[test]
+fn a_journal_of_the_first_version_is_upgraded() {
+    let dir = temp();
+    let db = rusqlite::Connection::open(dir.path().join("journal.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE batches (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+            plan_id TEXT NOT NULL, created_ms INTEGER NOT NULL, origin TEXT NOT NULL, command TEXT,
+            risk TEXT NOT NULL, finished INTEGER NOT NULL DEFAULT 0, undone INTEGER NOT NULL DEFAULT 0);
+         INSERT INTO batches (id, plan_id, created_ms, origin, risk, finished) VALUES ('x', 'p', 1, 'user', 'low', 1);
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let engine = Engine::open(dir.path()).unwrap();
+        assert_eq!(engine.history(5).unwrap()[0].batch_id, "x");
+        assert!(engine.recover().unwrap().is_empty());
+        // An older version of the app that opens the file afterwards does this.
+        let db = rusqlite::Connection::open(dir.path().join("journal.db")).unwrap();
+        db.execute_batch("PRAGMA user_version = 1").unwrap();
+    }
 }
