@@ -47,7 +47,6 @@ impl Commander {
         let tabs = pane.tabs.iter().enumerate().map(|(i, tab)| {
             let shown = i == pane.index;
             div()
-                .relative()
                 .flex()
                 .items_center()
                 .h_full()
@@ -57,10 +56,7 @@ impl Commander {
                 .border_color(c.line)
                 .text_color(if shown { c.text } else { c.dim })
                 .when(shown, |el| el.bg(c.panel))
-                .when(shown && active, |el| {
-                    el.font_weight(FontWeight::SEMIBOLD)
-                        .child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(c.accent))
-                })
+                .when(shown && active, |el| el.font_weight(FontWeight::SEMIBOLD).text_color(c.accent))
                 .child(
                     div()
                         .id(("tab", tab.id as usize))
