@@ -450,11 +450,25 @@ impl Commander {
     /// Copies or moves the targets to the folder shown in the other pane.
     pub fn transfer(&mut self, kind: OpKind, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.tab().targets();
+        if !items.is_empty() && !self.panels.shown.lists[self.other()] {
+            return self.transfer_to(kind, items, window, cx);
+        }
         // The other pane may show an error over its last good listing; that listing is the target.
         let Some(dir) = self.panes[self.other()].tab().listing.as_ref().map(|l| l.path.clone()) else {
             return self.say(t("msg.nothing"), false, cx);
         };
-        let plan = user_plan(transfer(kind, &items, &dir), describe(kind, &names(&items), Some(&dir)));
+        self.transfer_into(kind, &items, &dir, window, cx);
+    }
+
+    pub fn transfer_into(
+        &mut self,
+        kind: OpKind,
+        items: &[Entry],
+        dir: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = user_plan(transfer(kind, items, dir), describe(kind, &names(items), Some(dir)));
         self.submit(plan, Submit { preview: items.len() >= PREVIEW_FROM, ..Submit::default() }, window, cx);
     }
 

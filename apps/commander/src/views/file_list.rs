@@ -10,11 +10,22 @@ use crate::i18n::{t, tf};
 use crate::icons::icon;
 use crate::paths::split_ext;
 use crate::sort::SortKey;
+use crate::state::layout::{ViewMode, columns};
+use crate::state::saved::Widths;
 use crate::theme::theme;
 use crate::ui::list::{ROW, SCROLLBAR_W, virtual_list};
 use crate::ui::widgets::cut;
 
+/// A cell of the icon view.
+pub const CELL_W: f32 = 96.;
+pub const CELL_H: Pixels = px(84.);
+
 impl Commander {
+    /// The columns that fit, 0 for the others.
+    fn fitting(&self) -> Widths {
+        columns(self.panels.shown.list_width, self.widths)
+    }
+
     pub(super) fn render_list(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = theme();
         let tab = self.panes[side].tab();
@@ -26,8 +37,14 @@ impl Commander {
         };
         let this = cx.entity();
         // The id has the tab in it, because the scroll position belongs to the tab.
-        let rows = virtual_list(("rows", tab.id as usize), tab.count(), &tab.list, move |range, _, cx| {
-            this.update(cx, |this, cx| range.map(|ix| this.render_row(side, ix, cx)).collect())
+        let icons = self.layout.views[side] == ViewMode::Icons;
+        let count = tab.count().div_ceil(tab.cells.max(1));
+        let id = (if icons { "cells" } else { "rows" }, tab.id as usize);
+        let rows = virtual_list(id, count, &tab.list, move |range, _, cx| {
+            this.update(cx, |this, cx| match icons {
+                true => range.map(|row| this.render_cells(side, row, cx)).collect(),
+                false => range.map(|ix| this.render_row(side, ix, cx)).collect(),
+            })
         });
         div()
             .relative()
@@ -77,12 +94,14 @@ impl Commander {
     fn render_head(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = theme();
         let tab = self.panes[side].tab();
+        let fit = self.fitting();
         let columns = [
             (SortKey::Name, "col.name", 0.),
-            (SortKey::Ext, "col.ext", self.widths.ext),
-            (SortKey::Size, "col.size", self.widths.size),
-            (SortKey::Date, "col.date", self.widths.date),
+            (SortKey::Ext, "col.ext", fit.ext),
+            (SortKey::Size, "col.size", fit.size),
+            (SortKey::Date, "col.date", fit.date),
         ];
+        let columns = columns.into_iter().filter(|(key, _, width)| *key == SortKey::Name || *width > 0.);
         let columns = columns.map(|(key, label, width)| {
             div()
                 .id(label)
@@ -141,7 +160,7 @@ impl Commander {
             .border_color(c.line)
             .bg(c.raised)
             .text_color(c.dim)
-            .children(columns)
+            .children(columns.collect::<Vec<_>>())
     }
 
     fn render_row(&self, side: Side, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -183,6 +202,52 @@ impl Commander {
             .into_any_element()
     }
 
+    /// One row of the icon view.
+    fn render_cells(&self, side: Side, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let c = theme();
+        let tab = self.panes[side].tab();
+        let active = self.active == side;
+        let first = row * tab.cells;
+        let cells = (first..(first + tab.cells).min(tab.count())).map(|ix| {
+            let entry = tab.row_at(ix);
+            let selected = entry.is_some_and(|e| tab.is_selected(e));
+            let cursor = ix == tab.cursor;
+            let (glyph, name) = match entry {
+                None => ("up", "..".to_string()),
+                Some(e) => (if e.is_symlink { "link" } else if e.is_dir { "folder" } else { "file" }, e.name.clone()),
+            };
+            let color = if selected {
+                c.selected_text
+            } else if glyph == "file" {
+                c.dim
+            } else {
+                c.accent
+            };
+            div()
+                .id(ix)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .w(px(CELL_W))
+                .h(CELL_H)
+                .px(px(4.))
+                .border_1()
+                .border_color(if !cursor { c.panel } else if active { c.accent } else { c.line })
+                .rounded(px(4.))
+                .when(cursor && active && !selected, |el| el.bg(c.cursor))
+                .when(selected, |el| el.bg(c.selected).text_color(c.selected_text))
+                .child(icon(glyph, 34., color))
+                .child(cut(name).max_w_full())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e, window, cx| this.row_down(side, ix, e, window, cx)),
+                )
+        });
+        div().flex().h(CELL_H).children(cells.collect::<Vec<_>>()).into_any_element()
+    }
+
     fn render_entry<E: ParentElement>(
         &self,
         row: E,
@@ -206,8 +271,26 @@ impl Commander {
         };
         let renaming = self.renaming.as_ref().filter(|(entry, edit)| edit.side == side && entry.path == e.path);
         let dim = tint(c.dim);
+        let fit = self.fitting();
+        let tab = self.panes[side].tab();
+        let nested = self.layout.views[side] == ViewMode::Tree;
+        let depth = if nested { tab.depth(e) } else { 0 };
+        let twist = nested.then(|| {
+            let entry = e.clone();
+            div().id("twist").flex_none().w(px(12.)).when(e.is_dir, |el| {
+                el.child(icon(if tab.is_open(e) { "down" } else { "right" }, 12., c.dim)).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.toggle_inside(side, &entry, cx);
+                    }),
+                )
+            })
+        });
         row.child(
             name_cell()
+                .pl(px(2. + 16. * depth as f32))
                 .when(e.hidden, |el| el.opacity(0.72))
                 .child(
                     div()
@@ -215,6 +298,7 @@ impl Commander {
                         .flex_none()
                         .when(selected, |el| el.child(icon("check", 12., c.selected_text))),
                 )
+                .children(twist)
                 .child(icon(glyph, 14., tint(if e.is_dir { c.accent } else { c.dim })))
                 .map(|el| match renaming {
                     Some((_, edit)) => el.child(
@@ -235,9 +319,9 @@ impl Commander {
                     None => el.child(cut(base.to_string())),
                 }),
         )
-        .child(cell(px(self.widths.ext), dim).child(ext.to_string()))
-        .child(cell(px(self.widths.size), dim).text_right().child(size))
-        .child(cell(px(self.widths.date), dim).text_right().child(format_date(e.modified_ms)))
+        .children((fit.ext > 0.).then(|| cell(px(fit.ext), dim).child(ext.to_string())))
+        .children((fit.size > 0.).then(|| cell(px(fit.size), dim).text_right().child(size)))
+        .children((fit.date > 0.).then(|| cell(px(fit.date), dim).text_right().child(format_date(e.modified_ms))))
     }
 
     fn row_down(

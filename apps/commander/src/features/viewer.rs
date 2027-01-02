@@ -36,6 +36,11 @@ fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
     let Some(entry) = app.tab().current().filter(|e| !e.is_dir).cloned() else {
         return app.say(t("msg.noFile"), false, cx);
     };
+    show(app, entry, window, cx);
+}
+
+pub fn show(app: &mut Commander, entry: Entry, window: &mut Window, cx: &mut Context<Commander>) {
+    app.remember_file(&entry.path);
     app.open_modal(window, cx, |_, cx| ViewerDialog::new(entry, cx));
 }
 

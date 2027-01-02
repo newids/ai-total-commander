@@ -89,13 +89,15 @@ const REST: &[Command] = &[
         app.edit_path(app.active, w, cx);
     }),
     Command::new("nav.rootsLeft", ("왼쪽 드라이브 선택", "Left drive list"), &["Alt+F1"], |app, w, cx| {
+        app.show_list(0, w, cx);
         app.pick_root(0, w, cx);
     }),
     Command::new("nav.rootsRight", ("오른쪽 드라이브 선택", "Right drive list"), &["Alt+F2"], |app, w, cx| {
+        app.show_list(1, w, cx);
         app.pick_root(1, w, cx);
     }),
     Command::new("pane.switch", ("반대쪽 패널로", "Switch pane"), &["Tab"], |app, w, cx| {
-        app.activate(app.other(), w, cx);
+        app.switch_pane(w, cx);
     })
     .list(),
     Command::new("tab.new", ("새 탭", "New tab"), &["Ctrl+T"], |app, _, cx| app.new_tab(app.active, cx)),
@@ -143,8 +145,8 @@ const REST: &[Command] = &[
         |app, _, _| toggle(app, -1),
     )
     .list(),
-    Command::new("cursor.up", ("커서 위로", "Cursor up"), &["Up"], |app, _, _| app.tab_mut().move_by(-1)).list().safe(),
-    Command::new("cursor.down", ("커서 아래로", "Cursor down"), &["Down"], |app, _, _| app.tab_mut().move_by(1))
+    Command::new("cursor.up", ("커서 위로", "Cursor up"), &["Up"], |app, _, _| rows(app, -1)).list().safe(),
+    Command::new("cursor.down", ("커서 아래로", "Cursor down"), &["Down"], |app, _, _| rows(app, 1))
         .list()
         .safe(),
     Command::new("cursor.pageUp", ("한 화면 위로", "Page up"), &["PageUp"], |app, _, _| page(app, -1)).list().safe(),
@@ -198,16 +200,26 @@ fn toggle(app: &mut Commander, step: isize) {
     tab.move_by(step);
 }
 
+/// One row, which has several entries in the icon view.
+fn rows(app: &mut Commander, n: isize) {
+    let tab = app.tab_mut();
+    tab.move_by(n * tab.cells as isize);
+}
+
 fn page(app: &mut Commander, direction: isize) {
     let tab = app.tab_mut();
-    tab.move_by(direction * tab.list.page_rows() as isize);
+    let rows = match tab.cells {
+        1 => tab.list.page_rows(),
+        cells => tab.list.page_rows_of(crate::views::CELL_H) * cells,
+    };
+    tab.move_by(direction * rows as isize);
 }
 
 /// In the order the palette shows them.
 static ALL: LazyLock<Vec<&Command>> = LazyLock::new(|| {
-    use features::{history, multi_rename, palette, viewer};
+    use features::{history, layout, multi_rename, palette, viewer};
     let groups =
-        [viewer::COMMANDS, TRANSFER, multi_rename::COMMANDS, EDIT, history::COMMANDS, REST, palette::COMMANDS, VIEW];
+        [viewer::COMMANDS, TRANSFER, multi_rename::COMMANDS, EDIT, history::COMMANDS, REST, palette::COMMANDS, layout::COMMANDS, VIEW];
     groups.into_iter().flatten().collect()
 });
 

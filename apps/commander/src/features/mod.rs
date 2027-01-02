@@ -1,6 +1,7 @@
 //! One file per feature. Each exports `COMMANDS`, which the registry includes; adding or changing a
 //! feature's commands, dialogs and texts needs no edits outside its file.
 pub mod history;
+pub mod layout;
 pub mod multi_rename;
 pub mod palette;
 pub mod viewer;

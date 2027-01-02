@@ -1,15 +1,21 @@
 //! Drawing of the main window. The dialogs draw themselves.
 mod bottom_bar;
 mod file_list;
+mod nav;
 mod pane;
 mod plan_view;
+mod preview_pane;
 
 use gpui::{
-    Context, Font, FontFallbacks, MouseButton, MouseMoveEvent, Window, div, font, prelude::*, px,
+    AnyElement, Context, Font, FontFallbacks, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, font,
+    prelude::*, px,
 };
 
 use crate::app::Commander;
+use crate::state::layout::{Edge, GAP};
 use crate::theme::theme;
+
+pub use file_list::{CELL_H, CELL_W};
 
 /// Same families as --font in app.css.
 pub fn ui_font() -> Font {
@@ -30,6 +36,7 @@ pub fn mono_font() -> Font {
 impl Render for Commander {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = theme();
+        self.measure_panes(window);
         div()
             .id("app")
             .relative()
@@ -54,18 +61,85 @@ impl Render for Commander {
                 }))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.resizing = None))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(px(4.))
-                    .child(self.render_side(0, window, cx))
-                    .child(self.render_side(1, window, cx)),
-            )
+            .when(self.panels.drag.is_some(), |el| {
+                el.on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                    if e.dragging() {
+                        this.drag_edge(e.position.x, cx);
+                    } else {
+                        this.panels.drag = None;
+                    }
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.panels.drag = None))
+            })
+            .child(self.render_panes(window, cx))
             .children(self.render_plan_bar(cx))
             .child(self.render_command_line(window, cx))
             .child(self.render_keys(cx))
             .children(self.modals.iter().map(|modal| modal.view.clone()))
+    }
+}
+
+impl Commander {
+    /// Sidebar, tree, lists, preview and properties, as far as they are shown.
+    fn render_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = self.panels.shown;
+        let gap = || div().flex_none().w(px(GAP)).into_any_element();
+        let mut panes: Vec<AnyElement> = Vec::new();
+        if shown.nav {
+            panes.extend([self.render_bar(cx).into_any_element(), gap()]);
+        }
+        if shown.tree {
+            panes.extend([self.render_tree(window, cx).into_any_element(), self.render_edge(Edge::Tree, cx)]);
+        }
+        let lists: Vec<_> = [0, 1].into_iter().filter(|&side| shown.lists[side]).collect();
+        for (n, &side) in lists.iter().enumerate() {
+            if n > 0 {
+                panes.push(gap());
+            }
+            panes.push(self.render_side(side, window, cx));
+        }
+        if shown.preview {
+            let width = (!lists.is_empty()).then_some(self.layout.preview_width);
+            if width.is_some() {
+                panes.push(self.render_edge(Edge::Preview, cx));
+            }
+            panes.push(self.render_file_preview(width, window, cx).into_any_element());
+        }
+        if shown.props {
+            panes.extend([self.render_edge(Edge::Props, cx), self.render_props().into_any_element()]);
+        }
+        div().id("panes").flex().flex_1().min_h_0().overflow_x_scroll().children(panes)
+    }
+
+    /// The space between two panes. Drag it to resize, double-click it for the default width.
+    fn render_edge(&self, edge: Edge, cx: &mut Context<Self>) -> AnyElement {
+        let id = match edge {
+            Edge::Tree => "edge-tree",
+            Edge::Preview => "edge-preview",
+            Edge::Props => "edge-props",
+        };
+        let c = theme();
+        div()
+            .id(id)
+            .flex_none()
+            .w(px(GAP))
+            .h_full()
+            .cursor_col_resize()
+            .hover(|s| s.bg(c.field_line))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    if e.click_count == 2 {
+                        this.layout.reset_width(edge);
+                    } else {
+                        let width = *this.layout.width_mut(edge);
+                        this.panels.drag = Some((edge, e.position.x, width));
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
     }
 }

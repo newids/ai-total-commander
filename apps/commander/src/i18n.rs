@@ -263,6 +263,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("cmdline.placeholder", "cd 경로 또는 명령 이름", "cd path, or a command name"),
     ("cmdline.unknown", "알 수 없는 명령: {q}", "Unknown command: {q}"),
     ("msg.nothing", "대상 항목이 없습니다", "No item to work on"),
+    ("msg.oneFolder", "한 폴더의 항목에만 쓸 수 있습니다", "Only works on items of one folder"),
+    ("transfer.target", "대상 폴더", "Target folder"),
     ("msg.noFile", "파일에서만 쓸 수 있습니다", "Only works on a file"),
     ("msg.noFiles", "정리할 파일이 없습니다", "There are no files to group"),
     ("msg.opened", "기본 앱으로 열기: {name}", "Opened with the default app: {name}"),

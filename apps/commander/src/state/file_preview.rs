@@ -1,0 +1,177 @@
+//! What the preview pane shows of a file or folder (UI_UX_설계계획.md, 5.4). Not the plan preview.
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use cmdr_core::{CoreError, Entry, list_dir, read_text_preview};
+
+use crate::ui::list::ListState;
+
+pub const PREVIEW_BYTES: usize = 256 * 1024;
+/// Larger pictures are not decoded just because the cursor passes.
+const IMAGE_MAX: u64 = 20 * 1024 * 1024;
+
+/// What the cursor or the selection points at.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub enum Subject {
+    /// Nothing: "..", an empty folder, or the start. Shows the quick start.
+    #[default]
+    Nothing,
+    /// Path, size and time, so that a change shows.
+    One(String, u64, Option<i64>),
+    Many(usize, u64),
+}
+
+#[derive(Clone)]
+pub enum Content {
+    Loading,
+    Text { text: Arc<str>, cut: bool },
+    Binary,
+    Image(PathBuf),
+    /// Folders, files, and the names of the first ones.
+    Folder(usize, usize, Arc<[String]>),
+    CloudOnly,
+    Failed(String),
+}
+
+/// What only reading the disk can tell about an entry.
+pub struct Loaded {
+    pub content: Content,
+    pub read_only: bool,
+}
+
+/// Blocks; for a background thread.
+pub fn load(e: &Entry) -> Loaded {
+    let read_only = std::fs::symlink_metadata(&e.path).is_ok_and(|m| m.permissions().readonly());
+    let content = if e.is_dir { folder(&e.path) } else { file(e) };
+    Loaded { content, read_only }
+}
+
+fn folder(path: &str) -> Content {
+    match list_dir(path) {
+        Ok(l) => {
+            let dirs = l.entries.iter().filter(|e| e.is_dir).count();
+            let mut entries = l.entries;
+            crate::sort::sort_entries(&mut entries, crate::sort::SortKey::Name, true);
+            let files = entries.len() - dirs;
+            Content::Folder(dirs, files, entries.into_iter().take(200).map(|e| e.name).collect())
+        }
+        Err(e) => Content::Failed(e.to_string()),
+    }
+}
+
+fn file(e: &Entry) -> Content {
+    let image = Path::new(&e.name).extension().is_some_and(|ext| {
+        ["png", "jpg", "jpeg", "gif", "webp", "bmp"].iter().any(|known| ext.eq_ignore_ascii_case(known))
+    });
+    // Also refuses files that are only in the cloud, before anything reads them.
+    match read_text_preview(&e.path, PREVIEW_BYTES) {
+        Ok(_) if image && e.size <= IMAGE_MAX => Content::Image(e.path.clone().into()),
+        Ok(p) if p.binary => Content::Binary,
+        Ok(p) => Content::Text { text: p.text.into(), cut: p.truncated },
+        Err(CoreError::CloudOnly(_)) => Content::CloudOnly,
+        Err(e) => Content::Failed(e.to_string()),
+    }
+}
+
+/// Stops the work when it is dropped.
+pub struct StopOnDrop(pub Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Size of everything in a folder, not following links. None when stopped.
+pub fn measure(path: &Path, stop: &AtomicBool) -> Option<u64> {
+    let (mut total, mut rest) = (0, vec![path.to_path_buf()]);
+    while let Some(dir) = rest.pop() {
+        for item in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            let Ok(meta) = item.metadata() else { continue };
+            if meta.is_dir() {
+                rest.push(item.path());
+            } else if !meta.is_symlink() {
+                total += meta.len();
+            }
+        }
+    }
+    Some(total)
+}
+
+/// Rows of text, with the line number on the first row of each line.
+pub type Rows = Rc<Vec<(Option<usize>, String)>>;
+
+/// Breaks text into rows of `columns` character cells. East Asian characters take two.
+pub fn wrap(text: &str, columns: usize) -> Vec<(Option<usize>, String)> {
+    let mut rows = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let (mut row, mut used, mut number) = (String::new(), 0, Some(n + 1));
+        for c in line.chars() {
+            let cells = match c {
+                '\t' => 4 - used % 4,
+                c if ('\u{1100}'..='\u{11ff}').contains(&c) || ('\u{2e80}'..='\u{ffe6}').contains(&c) || c > '\u{1f000}' => 2,
+                _ => 1,
+            };
+            if used + cells > columns && used > 0 {
+                rows.push((number.take(), std::mem::take(&mut row)));
+                used = 0;
+            }
+            if c == '\t' { row.extend(std::iter::repeat_n(' ', cells)) } else { row.push(c) }
+            used += cells;
+        }
+        rows.push((number, row));
+    }
+    rows
+}
+
+pub struct PreviewTab {
+    /// None: many entries, or nothing.
+    pub entry: Option<Entry>,
+    pub content: Content,
+    /// Of a folder, once it is known.
+    pub size: Option<u64>,
+    pub list: ListState,
+    /// The rows of a text and the columns they were made for.
+    pub rows: Option<(usize, Rows)>,
+}
+
+impl PreviewTab {
+    pub fn new(entry: Option<Entry>, content: Content) -> Self {
+        Self { entry, content, size: None, list: ListState::new(), rows: None }
+    }
+
+    pub fn fit(&mut self, columns: usize) {
+        if let Content::Text { text, .. } = &self.content
+            && self.rows.as_ref().is_none_or(|(old, _)| *old != columns)
+        {
+            self.rows = Some((columns, Rc::new(wrap(text, columns))));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wraps_by_cells_and_numbers_lines() {
+        let rows = wrap("abcdef\n\n한글이다\n\tx", 4);
+        let rows: Vec<_> = rows.iter().map(|(n, s)| (n.unwrap_or(0), s.as_str())).collect();
+        assert_eq!(rows, [(1, "abcd"), (0, "ef"), (2, ""), (3, "한글"), (0, "이다"), (4, "    "), (0, "x")]);
+    }
+
+    #[test]
+    fn measures_until_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::write(dir.path().join("a/x"), [0; 300]).unwrap();
+        std::fs::write(dir.path().join("y"), [0; 40]).unwrap();
+        assert_eq!(measure(dir.path(), &AtomicBool::new(false)), Some(340));
+        assert_eq!(measure(dir.path(), &AtomicBool::new(true)), None);
+    }
+}

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use cmdr_core::{Entry, Listing};
 
 use crate::matching::quick_filter;
-use crate::paths::nfc;
+use crate::paths::{dirname, nfc};
 use crate::sort::{SortKey, sort_entries};
 use crate::ui::list::ListState;
 
@@ -34,6 +34,10 @@ pub struct Tab {
     /// Path to size.
     selected: HashMap<String, u64>,
     seq: u64,
+    /// Cells per row of the list, more than 1 in the icon view.
+    pub cells: usize,
+    /// Folders opened inside the list (tree view), with their entries.
+    opened: HashMap<String, Vec<Entry>>,
 }
 
 impl Tab {
@@ -54,6 +58,8 @@ impl Tab {
             files: 0,
             selected: HashMap::new(),
             seq: 0,
+            cells: 1,
+            opened: HashMap::new(),
         }
     }
 
@@ -102,12 +108,88 @@ impl Tab {
         if self.selected.is_empty() {
             return self.current().cloned().into_iter().collect();
         }
-        self.entries().iter().filter(|e| self.is_selected(e)).cloned().collect()
+        // What is inside a selected folder goes with the folder.
+        let inside = |e: &Entry| {
+            std::iter::successors(dirname(&e.path), |up| dirname(up)).any(|up| self.selected.contains_key(up))
+        };
+        let nested = !self.opened.is_empty();
+        self.entries().iter().filter(|e| self.is_selected(e) && !(nested && inside(e))).cloned().collect()
+    }
+
+    // ---- folders opened inside the list ----
+
+    pub fn is_open(&self, e: &Entry) -> bool {
+        self.opened.contains_key(&e.path)
+    }
+
+    pub fn opened(&self) -> Vec<String> {
+        self.opened.keys().cloned().collect()
+    }
+
+    /// How many folders lie between the listed folder and the entry.
+    pub fn depth(&self, e: &Entry) -> usize {
+        if self.opened.is_empty() {
+            return 0;
+        }
+        std::iter::successors(dirname(&e.path), |up| dirname(up)).take_while(|up| *up != self.path).count()
+    }
+
+    /// Shows the entries of a folder below it, or takes them away.
+    pub fn set_open(&mut self, folder: &str, entries: Option<Vec<Entry>>) {
+        let at = self.current().map(|e| e.path.clone());
+        let base = self.base();
+        match entries {
+            Some(entries) => {
+                self.opened.insert(folder.into(), entries);
+            }
+            None => {
+                self.opened.remove(folder);
+            }
+        }
+        self.nest(base);
+        let ix = at.and_then(|at| self.visible().position(|e| e.path == at));
+        self.move_to(ix.map_or(self.cursor, |i| i + usize::from(self.has_up())) as isize);
+    }
+
+    pub fn close_all(&mut self) {
+        for folder in self.opened() {
+            self.set_open(&folder, None);
+        }
+    }
+
+    /// The entries of the listed folder itself.
+    fn base(&mut self) -> Vec<Entry> {
+        let all = self.listing.as_mut().map(|l| std::mem::take(&mut l.entries)).unwrap_or_default();
+        if self.opened.is_empty() {
+            return all;
+        }
+        all.into_iter().filter(|e| dirname(&e.path) == Some(&self.path)).collect()
+    }
+
+    /// Sorts, and puts the entries of open folders below them.
+    fn nest(&mut self, mut base: Vec<Entry>) {
+        sort_entries(&mut base, self.sort_key, self.sort_asc);
+        for entries in self.opened.values_mut() {
+            sort_entries(entries, self.sort_key, self.sort_asc);
+        }
+        let mut all = Vec::with_capacity(base.len());
+        let mut rest = base;
+        rest.reverse();
+        while let Some(e) = rest.pop() {
+            if let Some(inside) = self.opened.get(&e.path) {
+                rest.extend(inside.iter().rev().cloned());
+            }
+            all.push(e);
+        }
+        if let Some(listing) = &mut self.listing {
+            listing.entries = all;
+        }
+        self.apply_filter();
     }
 
     pub fn move_to(&mut self, ix: isize) {
         self.cursor = ix.clamp(0, self.count().saturating_sub(1) as isize) as usize;
-        self.list.reveal(self.cursor);
+        self.list.reveal(self.cursor / self.cells.max(1));
     }
 
     pub fn move_by(&mut self, rows: isize) {
@@ -211,6 +293,10 @@ impl Tab {
     }
 
     fn sort(&mut self) {
+        if !self.opened.is_empty() {
+            let base = self.base();
+            return self.nest(base);
+        }
         if let Some(listing) = &mut self.listing {
             sort_entries(&mut listing.entries, self.sort_key, self.sort_asc);
         }
@@ -250,19 +336,21 @@ impl Tab {
         if same {
             let old = std::mem::take(&mut self.selected);
             if !old.is_empty() {
-                let kept = next.entries.iter().filter(|e| old.contains_key(&e.path));
+                let nested = self.opened.values().flatten();
+                let kept = next.entries.iter().chain(nested).filter(|e| old.contains_key(&e.path));
                 self.selected = kept.map(|e| (e.path.clone(), e.size)).collect();
             }
         } else {
             self.selected.clear();
             self.filter.clear();
+            self.opened.clear();
         }
         self.error = None;
         self.path = next.path.clone();
         self.dirs = next.entries.iter().filter(|e| e.is_dir).count();
         self.files = next.entries.len() - self.dirs;
         self.listing = Some(next);
-        if sorted_by != (self.sort_key, self.sort_asc) {
+        if sorted_by != (self.sort_key, self.sort_asc) || !self.opened.is_empty() {
             self.sort();
         }
         self.apply_filter();
@@ -378,6 +466,35 @@ mod tests {
         t.begin_load();
         assert_eq!(t.finish_load(old, Err("x".into()), (SortKey::Name, true), None), Load::Stale);
         assert!(t.error.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_open_inside_the_list() {
+        let of = |path: &str, dir| {
+            let mut e = entry(path, dir);
+            e.path = path.into();
+            e.name = path.rsplit('/').next().unwrap().into();
+            e
+        };
+        let mut t = Tab::new(1, "/d".into(), SortKey::Name, true);
+        let all = vec![of("/d/a", true), of("/d/b", false)];
+        let l = Listing { path: "/d".into(), parent: Some("/".into()), entries: all };
+        load(&mut t, l.clone(), None);
+        t.move_to(2);
+        t.set_open("/d/a", Some(vec![of("/d/a/x", false)]));
+        let names = |t: &Tab| t.visible().map(|e| e.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&t), ["a", "x", "b"]);
+        assert_eq!(t.current().unwrap().name, "b", "the cursor stays on its entry");
+        assert_eq!(t.visible().map(|e| t.depth(e)).collect::<Vec<_>>(), [0, 1, 0]);
+        t.select(true, |_| true);
+        assert_eq!(t.targets().len(), 2, "x goes with its folder");
+        load(&mut t, l, None);
+        assert_eq!(names(&t), ["a", "x", "b"], "stays open after a reload");
+        t.sort_by(SortKey::Name);
+        assert_eq!(names(&t), ["a", "x", "b"]);
+        t.set_open("/d/a", None);
+        assert_eq!(names(&t), ["a", "b"]);
     }
 
     #[test]

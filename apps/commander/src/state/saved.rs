@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
 use crate::sort::SortKey;
+use crate::state::layout::Layout;
 use crate::theme::Theme;
 
 const FILE: &str = "ui.json";
@@ -19,6 +20,7 @@ pub struct Saved {
     pub panes: Vec<SavedPane>,
     /// Width and height of the window.
     pub window: Option<(f32, f32)>,
+    pub layout: Layout,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]

@@ -32,6 +32,10 @@ fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
     let Some(listing) = app.tab().listing.as_ref().filter(|_| !items.is_empty()) else {
         return app.say(t("msg.nothing"), false, cx);
     };
+    let listing = listing.clone();
+    if !app.one_folder(&items, cx) {
+        return;
+    }
     let batch = Batch {
         dir: listing.path.clone(),
         taken: listing.entries.iter().map(|e| fold(&e.name)).collect(),

@@ -7,6 +7,7 @@ use crate::format::format_size;
 use crate::i18n::{t, tf};
 use crate::icons::icon;
 use crate::paths::basename;
+use crate::state::layout::LIST_MIN;
 use crate::theme::theme;
 use crate::ui::widgets::{cut, icon_button};
 
@@ -26,11 +27,11 @@ impl Commander {
             .flex_1()
             // Equal halves, however long the texts are.
             .flex_basis(px(0.))
-            .min_w_0()
+            .min_w(px(LIST_MIN))
             .min_h_0()
             .bg(c.panel)
             .border_1()
-            .border_color(if self.active == side { c.accent } else { c.line })
+            .border_color(if self.active == side && !self.in_side_pane(window) { c.accent } else { c.line })
             .child(self.render_tabs(side, cx))
             .child(self.render_path(side, cx))
             .children(self.render_error(side, cx))

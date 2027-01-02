@@ -19,6 +19,8 @@
 
 고정된 2패널 화면을 사이드바, 파일 목록, 프리뷰, 속성을 켜고 끄는 모듈형 패널로 바꾸는 일을 먼저 합니다. 설계는 [UI_UX_설계계획.md](UI_UX_설계계획.md), 단계와 완료 조건은 [기획서](Commander-AI-최종기획서.md) 9.1절에 있습니다. 검색과 압축 파일 지원은 그다음입니다.
 
+지금은 프로토타입이 들어 있습니다. 명령 팔레트(Ctrl+Shift+P)에서 "프리셋 3"을 고르면 새 화면으로 바뀌고, "기존 2패널 화면으로 돌아가기"로 되돌립니다. 조작해 본 결과는 [UI_UX_프로토타입_검토.md](UI_UX_프로토타입_검토.md)에 있습니다.
+
 ## 빌드와 실행
 
 [Rust](https://rustup.rs) 안정 버전이 필요합니다.
@@ -47,6 +49,7 @@ cargo test -p cmdr-core -p commander
 | `apps/commander` | [GPUI](https://www.gpui.rs)로 만든 데스크톱 앱. 구조는 [ARCHITECTURE.md](apps/commander/ARCHITECTURE.md) 참고 |
 | `apps/desktop` | 이전의 Tauri + SvelteKit 판. 동작 기준으로 남겨 두었고 더 개발하지 않습니다 |
 | `UI_UX_설계계획.md` | 화면 설계. 화면에 관해서는 기획서보다 우선합니다 |
+| `UI_UX_프로토타입_검토.md` | 화면 설계를 프로토타입으로 확인한 결과 |
 | `Commander-AI-최종기획서.md` | 제품 기획서 |
 
 화면 프레임워크는 같은 화면을 Tauri와 GPUI로 각각 만들어 비교한 뒤 GPUI로 정했습니다. 한 대의 Windows 11 PC에서 잰 커밋 메모리는 홈 폴더 기준 약 200MB 대 77MB, 10만 개 폴더를 양쪽 패널에 연 상태 기준 약 250MB 대 119MB였습니다.

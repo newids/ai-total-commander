@@ -11,11 +11,13 @@ use gpui::{
 };
 
 use crate::commands::{self, by_chord};
-use crate::i18n::{self, Lang, t, tf};
+use crate::features::layout::Panels;
+use crate::i18n::{self, Lang, pick, t, tf};
 use crate::keymap::chord_of;
 use crate::matching::fuzzy;
 use crate::paths::{basename, dirname, resolve_path, split_ext};
 use crate::sort::{SortKey, sort_entries};
+use crate::state::layout::{Edge, Layout, active_list};
 use crate::state::preview::PlanPreview;
 use crate::state::saved::{Saved, SavedPane, SavedTab, Widths};
 use crate::state::tab::{Load, Message, Pane, Tab};
@@ -61,6 +63,9 @@ pub struct Commander {
     pub resizing: Option<(SortKey, Pixels)>,
     /// Where a Shift+click range starts.
     pub anchor: usize,
+    /// Which panes there are besides the two lists, and how they are arranged.
+    pub layout: Layout,
+    pub panels: Panels,
     engine: Option<Arc<Engine>>,
     data_dir: PathBuf,
     saved: Saved,
@@ -136,7 +141,10 @@ impl Commander {
             this.window_size = Some((size.width.into(), size.height.into()));
             this.save_soon(cx);
         }));
-        subscriptions.push(cx.observe_self(|this, cx| this.save_soon(cx)));
+        subscriptions.push(cx.observe_self(|this, cx| {
+            this.follow(cx);
+            this.save_soon(cx);
+        }));
         subscriptions.push(cx.on_app_quit(|this, _| {
             this.snapshot().store(&this.data_dir);
             async {}
@@ -158,6 +166,8 @@ impl Commander {
             plan_focus: std::array::from_fn(|_| cx.focus_handle()),
             resizing: None,
             anchor: 0,
+            panels: Panels::new(&saved.layout, cx),
+            layout: saved.layout.clone(),
             engine,
             data_dir,
             window_size: saved.window,
@@ -166,6 +176,8 @@ impl Commander {
             next_tab,
             _subscriptions: subscriptions,
         };
+        this.measure_panes(window);
+        this.active = active_list(this.active, this.panels.shown.lists);
         this.focus_main(window, cx);
         this.recover(window, cx);
         for side in [0, 1] {
@@ -196,6 +208,7 @@ impl Commander {
             active: self.active,
             panes: self.panes.iter().map(pane).collect(),
             window: self.window_size,
+            layout: self.layout.clone(),
         }
     }
 
@@ -273,6 +286,7 @@ impl Commander {
     fn main_focus(&self, cx: &App) -> FocusHandle {
         match self.preview {
             Some(_) => self.plan_focus[0].clone(),
+            None if self.panels.shown.lists == [false; 2] => self.panels.preview_focus.clone(),
             None => self.list_inputs[self.active].read(cx).focus.clone(),
         }
     }
@@ -315,6 +329,9 @@ impl Commander {
                 };
                 let outcome = tab.finish_load(seq, result, order, focus_name.as_deref());
                 this.sync_filter(side, cx);
+                if outcome == Load::Done {
+                    this.listed(side, cx);
+                }
                 cx.notify();
                 outcome
             })
@@ -392,6 +409,7 @@ impl Commander {
         if e.is_dir {
             return self.load(self.active, e.path, None, cx).detach();
         }
+        self.remember_file(&e.path);
         let open = cx.background_spawn(async move { open_with_default_app(&e.path).map(|()| e.name) });
         cx.spawn(async move |this, cx| {
             let result = open.await;
@@ -644,18 +662,34 @@ impl Commander {
         } else if self.preview.is_some() && self.plan_key(e, window, cx) {
             return cx.stop_propagation();
         }
+        let aside = self.in_side_pane(window);
+        if aside && self.preview.is_none() && self.side_pane_key(e, window, cx) {
+            return cx.stop_propagation();
+        }
         let field = |input: &Entity<TextInput>| input.read(cx).focus.is_focused(window);
         let typing = field(&self.cmdline)
             || self.path_edit.as_ref().is_some_and(|edit| field(&edit.input))
             || self.renaming.as_ref().is_some_and(|(_, edit)| field(&edit.input));
         let chord = chord_of(e);
+        if in_list && self.preview.is_none() && self.view_key(&chord, cx) {
+            return cx.stop_propagation();
+        }
         let Some(command) = by_chord(&chord) else {
             // Nothing that is still shown has the focus: the text belongs to the list.
-            if !in_list && !typing && self.preview.is_none() {
+            if !in_list && !typing && !aside && self.preview.is_none() {
                 self.focus_main(window, cx);
             }
             return;
         };
+        // The cursor of the list is not where the person is looking now.
+        if aside && command.id.starts_with("file.") {
+            cx.stop_propagation();
+            let text = "파일 작업은 파일 목록에서 할 수 있습니다 (Esc로 이동).";
+            return self.say(pick(text, "File operations work in the file list (Esc goes there)."), false, cx);
+        }
+        if aside && command.list {
+            return;
+        }
         // Other fields keep their own editing keys, Delete included.
         if !in_list && (typing || self.preview.is_some()) && (command.list || chord == "Delete") {
             return;
@@ -665,7 +699,7 @@ impl Commander {
             return;
         }
         cx.stop_propagation();
-        if !in_list && !typing {
+        if !in_list && !typing && !aside {
             self.focus_main(window, cx);
         }
         if !e.is_held || command.id.starts_with("cursor.") || command.id.starts_with("select.") {
@@ -683,6 +717,14 @@ impl Commander {
             SortKey::Date => self.widths.date = width,
             SortKey::Name => {}
         }
+        cx.notify();
+    }
+
+    /// Drags the edge of a pane.
+    pub fn drag_edge(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some((edge, from, width)) = self.panels.drag else { return };
+        let moved = f32::from(x - from);
+        self.layout.set_width(edge, if edge == Edge::Tree { width + moved } else { width - moved });
         cx.notify();
     }
 

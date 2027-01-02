@@ -12,26 +12,29 @@ follows the Svelte app in `apps/desktop/src`.
 | `ui/` | `modal` (dialogs), `input`, `widgets`, `list` (virtualized), `picker` (search and choose) |
 | `dialogs/` | Dialogs of the operation flow |
 | `views/` | Drawing of the main window |
-| `state/` | `tab` (listing, sort, filter, selection), `preview` (plan preview), `saved` (settings) |
+| `state/` | `tab` (listing, sort, filter, selection), `preview` (plan preview), `saved` (settings), `layout`, `tree`, `file_preview` |
 | `plan.rs`, `paths.rs`, `matching.rs`, `sort.rs`, `format.rs` | Logic without a window, unit tested |
 | `i18n.rs`, `theme.rs`, `icons.rs` | Texts, colours, icons |
 
 Settings (`ui.json`) and the journal are in `dev.commanderai.gpui` in the user's application data
 folder. `COMMANDER_DATA_DIR` overrides that for tests.
 
-## Planned: modular panes
+## Modular panes (prototype)
 
-The next work replaces the fixed two panes by panes that can be shown and hidden. `UI_UX_설계계획.md`
-in the repository root is the design; sections 3.5 and 9.1 of `Commander-AI-최종기획서.md` list the
-open decisions and the order. None of it is built yet. What the present code assumes:
+`UI_UX_설계계획.md` in the repository root is the design, `UI_UX_프로토타입_검토.md` what trying it
+showed. Nothing changes until a `layout.*` command runs: `Layout::modular` is off and the two panes
+are as before.
 
-- `other()` is `1 - active`, and `flow.rs::transfer` sends files there even if that pane were hidden.
-  With one visible list, F5 and F6 have to ask for the target folder first.
-- `submit` with `preview`, and `features/multi_rename.rs`, draw the plan in the other pane. That slot
-  has to open while a plan is shown.
-- `Commander::preview` and `state/preview.rs` are the plan preview. Call the file preview something
-  else, e.g. `file_preview`.
-- `resizing` holds only a column. Pane edges need their own case.
+- `state/layout.rs`: the saved `Layout` and the rules for what fits (`Layout::shown`), unit tested.
+- `features/layout.rs`: the commands, `Panels` (what is not saved), and `Commander::follow`, which
+  runs after every change and brings the tree, the preview and the linked list up to date.
+- `state/tree.rs`, `state/file_preview.rs`: the folder tree and the file preview. `Commander::preview`
+  and `state/preview.rs` are the *plan* preview.
+- `views/nav.rs`, `views/preview_pane.rs`: drawing. `views/mod.rs` puts the panes together.
+- `panels.shown.lists` tells which lists are visible. Never send files to `other()` without it:
+  `transfer` asks for the folder when the other list is hidden.
+- In the tree view a tab's entries include those of opened folders, so `targets()` may span folders.
+  A feature that needs one folder calls `one_folder`.
 
 ## Features
 
