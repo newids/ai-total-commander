@@ -871,6 +871,19 @@ fn risk_and_counts() {
     assert_eq!(risk(dirs(99)), Risk::Medium);
     assert_eq!(risk(dirs(100)), Risk::High);
     assert_eq!(risk(vec![f.op(Trash, "a", "")]), Risk::High);
+    // Only a plan that no person made is high because of its folders.
+    f.write("sub/x", "x");
+    for ops in [
+        vec![f.op(Mkdir, "", "n"), f.op(Mkdir, "", "n/m")],
+        vec![f.op(Move, "sub", "n/sub")],
+    ] {
+        let report = f.engine.validate(&f.ai(ops.clone()));
+        assert_eq!(
+            (report.risk, report.reasons),
+            (Risk::High, vec![RiskReason::Structure])
+        );
+        assert_eq!(f.engine.validate(&user(ops)).risk, Risk::Medium);
+    }
     let counts = f
         .engine
         .validate(&f.ai(vec![f.op(Move, "a", "b"), f.op(Mkdir, "", "c")]))

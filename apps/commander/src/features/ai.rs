@@ -1,30 +1,43 @@
-//! Asking a model for a plan: what is sent, the consent, waiting, and the way into the preview. The
-//! calls themselves are in `crates/ai`. Nothing here changes files.
+//! Asking a model for a plan, conditions or a rename rule: what is sent, the consent, waiting, and
+//! where the answer is shown. The calls themselves are in `crates/ai`. Nothing here changes files.
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use cmdr_ai::rename::Rule;
+use cmdr_ai::select::Conditions;
 use cmdr_ai::tidy::{Job, MAX_ITEMS, Tidied};
-use cmdr_ai::{Client, Error, Reach, Secret, Service, log};
-use cmdr_core::{Cancel, Entry};
+use cmdr_ai::{Client, Error, Reach, Request, Secret, Service, log, rename, select};
+use cmdr_core::Cancel;
 use futures::channel::oneshot;
-use gpui::{Context, DismissEvent, Task, Window};
+use gpui::{Context, DismissEvent, WeakEntity, Window};
 
 use crate::app::Commander;
 use crate::commands::Command;
+use crate::dialogs::ai_ask::AskAiDialog;
 use crate::dialogs::ai_send::{ConsentDialog, WaitDialog};
 use crate::dialogs::ai_settings::AiSettingsDialog;
-use crate::dialogs::prompt::PromptDialog;
+use crate::features::multi_rename::{Batch, MultiRenameDialog};
 use crate::flow::Submit;
 use crate::format::{format_date, format_size, group};
 use crate::i18n::{Lang, lang, pick, t};
 use crate::matching::fuzzy;
 use crate::paths::dirname;
 use crate::state::ai::error_text;
+use crate::ui::modal::Modal;
 use crate::ui::picker::{PickItem, Picker};
 
 pub const COMMANDS: &[Command] = &[
-    Command::new("ai.tidy", ("AI에 정리 계획 요청", "Ask AI for a tidy-up plan"), &[], |app, w, cx| app.ask_ai("", w, cx)),
+    Command::new("ai.tidy", ("AI에 정리 계획 요청", "Ask AI for a tidy-up plan"), &[], |app, w, cx| {
+        app.ask_dialog(Task::Tidy, w, cx);
+    }),
+    Command::new("ai.select", ("AI로 조건을 만들어 선택", "Select with conditions made by AI"), &[], |app, w, cx| {
+        app.ask_dialog(Task::Select, w, cx);
+    }),
+    Command::new("ai.rename", ("AI로 이름 변경 규칙 만들기", "Make a rename rule with AI"), &[], |app, w, cx| {
+        app.ask_dialog(Task::Rename, w, cx);
+    }),
     Command::new("ai.settings", ("AI 연결 설정", "AI connection settings"), &[], |app, w, cx| {
         let settings = app.ai.clone();
         app.open_modal(w, cx, |window, cx| AiSettingsDialog::new(&settings, window, cx));
@@ -32,92 +45,253 @@ pub const COMMANDS: &[Command] = &[
     Command::new("ai.log", ("AI 전송 기록", "AI request log"), &[], show_log),
 ];
 
-/// What a request is about.
+/// What can be asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Task {
+    Tidy,
+    Select,
+    Rename,
+}
+
+impl Task {
+    pub const ALL: [Self; 3] = [Self::Tidy, Self::Select, Self::Rename];
+
+    /// "선택: 이번 달 PDF" in the command line. Without such a word it is a plan.
+    fn parse(typed: &str) -> (Self, &str) {
+        let word = |words: &[&str]| {
+            let (word, rest) = typed.split_once(':')?;
+            words.iter().any(|w| word.trim().eq_ignore_ascii_case(w)).then(|| rest.trim())
+        };
+        if let Some(rest) = word(&["선택", "select"]) {
+            (Self::Select, rest)
+        } else if let Some(rest) = word(&["이름", "rename"]) {
+            (Self::Rename, rest)
+        } else {
+            (Self::Tidy, typed.trim())
+        }
+    }
+}
+
+/// One request, ready to send.
+pub enum Work {
+    Tidy(Job),
+    Select { request: String },
+    Rename { request: String, examples: Vec<String>, all: usize },
+}
+
+enum Answer {
+    Plan(Tidied),
+    Conditions(Conditions),
+    Rule(Rule),
+}
+
+impl Work {
+    pub fn request(&self) -> Request {
+        match self {
+            Self::Tidy(job) => job.request(),
+            Self::Select { request } => select::request(request),
+            Self::Rename { request, examples, .. } => rename::request(request, examples),
+        }
+    }
+
+    /// Items whose names are sent.
+    fn items(&self) -> usize {
+        match self {
+            Self::Tidy(job) => job.len(),
+            Self::Select { .. } => 0,
+            Self::Rename { examples, .. } => examples.len(),
+        }
+    }
+
+    /// What is sent, and what is not.
+    pub fn facts(&self) -> (String, String) {
+        let n = self.items();
+        match (self, lang()) {
+            (Self::Tidy(job), Lang::Ko) => (
+                format!("요청 문장, 폴더 이름, 항목 {n}개의 이름·종류·크기·수정한 날짜"),
+                format!("{}개 (숨긴 항목, 링크, 보호 대상)", job.left_out),
+            ),
+            (Self::Tidy(job), Lang::En) => (
+                format!("the request, folder names, and name, kind, size and date of {n} items"),
+                format!("{} (hidden, links, protected)", job.left_out),
+            ),
+            (Self::Select { .. }, Lang::Ko) => ("요청 문장, 오늘 날짜".into(), "모든 항목 (파일 이름도 보내지 않음)".into()),
+            (Self::Select { .. }, Lang::En) => ("the request and today's date".into(), "all items, including their names".into()),
+            (Self::Rename { all, .. }, Lang::Ko) => (format!("요청 문장, 예로 쓸 항목 이름 {n}개"), format!("나머지 항목 {}개", all - n)),
+            (Self::Rename { all, .. }, Lang::En) => (format!("the request and {n} names as examples"), format!("the other {} items", all - n)),
+        }
+    }
+
+    /// For while the person waits.
+    pub fn outcome(&self) -> &'static str {
+        match self {
+            Self::Tidy(_) => pick(
+                "받은 계획은 미리보기로 보여 주며, 실행을 누르기 전에는 파일이 바뀌지 않습니다.",
+                "The plan is shown for review. No file changes until you run it.",
+            ),
+            Self::Select { .. } => pick(
+                "받은 조건을 먼저 보여 줍니다. 확인한 뒤 적용합니다.",
+                "The conditions are shown first. They apply when you agree.",
+            ),
+            Self::Rename { .. } => pick(
+                "받은 규칙을 \"여러 이름 바꾸기\" 창에 채웁니다. 이름은 바로 바뀌지 않습니다.",
+                "The rule is filled in the multi-rename dialog. Nothing is renamed yet.",
+            ),
+        }
+    }
+
+    fn read(&self, answer: &str) -> Result<Answer, Error> {
+        match self {
+            Self::Tidy(job) => job.plan(answer).map(Answer::Plan),
+            Self::Select { .. } => select::conditions(answer).map(Answer::Conditions),
+            Self::Rename { .. } => rename::rule(answer).map(Answer::Rule),
+        }
+    }
+}
+
+/// What the answer is for: the multi-rename dialog with these items, and the open one if there is one.
 #[derive(Clone)]
-struct Ask {
-    service: Service,
-    folder: String,
-    other: Option<String>,
-    items: Vec<Entry>,
+struct Renaming {
+    batch: Rc<Batch>,
+    dialog: Option<WeakEntity<MultiRenameDialog>>,
+}
+
+/// A request and everything around it.
+pub struct Ask {
+    pub work: Work,
+    pub service: Service,
+    renaming: Option<Renaming>,
 }
 
 impl Commander {
-    /// `request` is empty to ask for it in a dialog. Works on the selected items, or on everything
-    /// shown in the folder.
-    pub fn ask_ai(&mut self, request: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ai.enabled {
-            self.say(
-                pick("AI 기능이 꺼져 있습니다. AI 연결 설정에서 켤 수 있습니다.", "AI is off. Turn it on in the AI connection settings."),
-                false,
-                cx,
-            );
-            return self.run("ai.settings", window, cx);
+    /// From the command line: `typed` may begin with what is asked for.
+    pub fn ask_ai(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (task, request) = Task::parse(typed);
+        if self.ai_service(window, cx).is_none() {
+            return;
         }
-        if self.tab().archive().is_some() {
-            return self.refuse_in_archive(cx);
+        if request.is_empty() {
+            self.ask_dialog(task, window, cx);
+        } else if let Err(problem) = self.ask_for(task, request, None, window, cx) {
+            self.say(problem, true, cx);
         }
-        let service = match self.ai.service() {
-            Ok(service) => service,
-            Err(e) => {
-                self.say(error_text(&e), true, cx);
-                return self.run("ai.settings", window, cx);
+    }
+
+    fn ask_dialog(&mut self, task: Task, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai_service(window, cx).is_none() {
+            return;
+        }
+        self.open_modal(window, cx, |window, cx| {
+            AskAiDialog::new(task, true, window, cx)
+                .on_submit(|task, request, app, window, cx| app.ask_for(task, request, None, window, cx))
+        });
+    }
+
+    /// From the multi-rename dialog, which gets the answer.
+    pub fn ask_rename_rule(
+        &mut self,
+        batch: Rc<Batch>,
+        dialog: WeakEntity<MultiRenameDialog>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ai_service(window, cx).is_none() {
+            return;
+        }
+        let renaming = Renaming { batch, dialog: Some(dialog) };
+        self.open_modal(window, cx, |window, cx| {
+            AskAiDialog::new(Task::Rename, false, window, cx).on_submit(move |_, request, app, window, cx| {
+                app.ask_for(Task::Rename, request, Some(renaming.clone()), window, cx)
+            })
+        });
+    }
+
+    /// None if AI cannot be used; the settings are open then.
+    fn ai_service(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Service> {
+        let problem = if self.ai.enabled {
+            match self.ai.service() {
+                Ok(service) => return Some(service),
+                Err(e) => error_text(&e),
+            }
+        } else {
+            pick("AI 기능이 꺼져 있습니다. AI 연결 설정에서 켤 수 있습니다.", "AI is off. Turn it on in the AI connection settings.").into()
+        };
+        self.say(problem, self.ai.enabled, cx);
+        self.run("ai.settings", window, cx);
+        None
+    }
+
+    /// Puts the request together and offers it. Fails with what is in the way.
+    fn ask_for(
+        &mut self,
+        task: Task,
+        request: &str,
+        renaming: Option<Renaming>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let service = self.ai.service().map_err(|e| error_text(&e))?;
+        if task != Task::Select && self.tab().archive().is_some() {
+            let text = "압축 파일 안의 항목은 바꿀 수 없습니다.";
+            return Err(pick(text, "Nothing inside an archive can be changed.").into());
+        }
+        let mut renaming = renaming;
+        let work = match task {
+            Task::Tidy => Work::Tidy(self.tidy_job(request)?),
+            Task::Select if self.tab().entries().is_empty() => return Err(t("msg.nothing")),
+            Task::Select => Work::Select { request: request.into() },
+            Task::Rename => {
+                let batch = match &renaming {
+                    Some(renaming) => renaming.batch.clone(),
+                    None => Batch::new(self)?,
+                };
+                let examples = rename::examples(batch.items());
+                if examples.is_empty() {
+                    return Err(nothing_to_send());
+                }
+                let all = batch.items().len();
+                renaming.get_or_insert(Renaming { batch, dialog: None });
+                Work::Rename { request: request.into(), examples, all }
             }
         };
+        let ask = Ask { work, service, renaming };
+        if ask.service.address.reach == Reach::ThisComputer {
+            self.send(ask, window, cx);
+        } else {
+            // Shows what would be sent.
+            self.open_modal(window, cx, |_, cx| ConsentDialog::new(ask, cx));
+        }
+        Ok(())
+    }
+
+    /// Works on the selected items, or on everything shown in the folder.
+    fn tidy_job(&self, request: &str) -> Result<Job, String> {
         let tab = self.tab();
-        let Some(folder) = tab.listing.as_ref().map(|l| l.path.clone()) else {
-            return self.say(t("msg.nothing"), false, cx);
-        };
+        let folder = tab.listing.as_ref().map(|l| l.path.clone()).ok_or_else(|| t("msg.nothing"))?;
         let mut items = if tab.selection().0 > 0 { tab.targets() } else { tab.visible().cloned().collect() };
         // Items of opened subfolders would be taken for items of this one.
         items.retain(|e| dirname(&e.path) == Some(folder.as_str()));
         let both = self.panels.shown.lists == [true; 2] && !self.layout.linked;
-        let other = self.panes[self.other()].tab().listing.as_ref().filter(|l| both && l.archive.is_none()).map(|l| l.path.clone());
-        let probe = Job::new("", &folder, other.as_deref(), items.clone());
-        if probe.is_empty() {
-            let text = "보낼 항목이 없습니다. 숨긴 항목과 보호 대상은 보내지 않습니다.";
-            return self.say(pick(text, "Nothing to send. Hidden and protected items are never sent."), false, cx);
+        let other = self.panes[self.other()].tab().listing.as_ref().filter(|l| both && l.archive.is_none());
+        let job = Job::new(request, &folder, other.map(|l| l.path.as_str()), items);
+        if job.is_empty() {
+            return Err(nothing_to_send());
         }
-        if probe.len() > MAX_ITEMS {
-            let text = match lang() {
-                Lang::Ko => format!("항목이 {}개입니다. {MAX_ITEMS}개 이하로 선택하세요.", probe.len()),
-                Lang::En => format!("{} items. Select at most {MAX_ITEMS}.", probe.len()),
-            };
-            return self.say(text, true, cx);
+        if job.len() > MAX_ITEMS {
+            return Err(match lang() {
+                Lang::Ko => format!("항목이 {}개입니다. {MAX_ITEMS}개 이하로 선택하세요.", job.len()),
+                Lang::En => format!("{} items. Select at most {MAX_ITEMS}.", job.len()),
+            });
         }
-        let ask = Ask { service, folder, other, items };
-        if !request.is_empty() {
-            return self.offer(request, ask, window, cx);
-        }
-        self.open_modal(window, cx, |window, cx| {
-            let context = pick(
-                "이름, 크기, 수정한 날짜를 바탕으로 정리 계획을 만듭니다. 파일 내용은 보내지 않습니다. 예: 문서와 사진을 폴더로 나누기",
-                "Makes a plan from names, sizes and dates. File contents are not sent. Example: sort documents and pictures into folders",
-            );
-            let title = pick("AI에 정리 계획 요청", "Ask AI for a tidy-up plan");
-            PromptDialog::new(title.into(), "ai.request", pick("다음", "Next").into(), window, cx)
-                .context(context.into())
-                .on_submit(move |request, app, window, cx| {
-                    app.offer(request, ask.clone(), window, cx);
-                    Task::ready(None)
-                })
-        });
+        Ok(job)
     }
 
-    /// Shows what would be sent, unless it stays on this computer.
-    fn offer(&mut self, request: &str, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
-        let job = Job::new(request, &ask.folder, ask.other.as_deref(), ask.items);
-        let service = ask.service;
-        if service.address.reach == Reach::ThisComputer {
-            return self.send_job(job, service, window, cx);
-        }
-        self.open_modal(window, cx, |_, cx| ConsentDialog::new(job, service, cx));
-    }
-
-    /// Sends it, waits, and shows the plan for review.
-    pub fn send_job(&mut self, job: Job, service: Service, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sends it, waits, and shows the answer for review.
+    pub fn send(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        let Ask { work, service, renaming } = ask;
         let cancel = Cancel::default();
         let received = Arc::new(AtomicUsize::new(0));
-        let dialog = self.open_modal(window, cx, |_, cx| WaitDialog::new(&service, received.clone(), cx));
+        let dialog = self.open_modal(window, cx, |_, cx| WaitDialog::new(&service, work.outcome(), received.clone(), cx));
         let asked = cancel.clone();
         cx.subscribe(&dialog, move |this, _, _: &DismissEvent, cx| {
             asked.request();
@@ -130,7 +304,7 @@ impl Commander {
         // A thread of its own, because it mostly waits, for minutes at worst.
         std::thread::spawn(move || {
             let key = keys.get(service.address.origin()).map(|(key, _)| key);
-            let answer = call(&job, &service, client, key.as_ref(), &stop, &received, &dir);
+            let answer = call(&work, &service, client, key.as_ref(), &stop, &received, &dir);
             reply.send(answer).ok();
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -142,7 +316,15 @@ impl Commander {
                 }
                 this.close_modal(dialog.entity_id(), window, cx);
                 match answer {
-                    Ok(tidied) => this.show_answer(tidied, window, cx),
+                    Ok(Answer::Plan(tidied)) => this.show_plan(tidied, window, cx),
+                    Ok(Answer::Conditions(found)) => this.show_conditions(&found, window, cx),
+                    Ok(Answer::Rule(rule)) => this.show_rule(rule, renaming, window, cx),
+                    // The status line is behind the dialog that asked.
+                    Err(e) if !this.modals.is_empty() => {
+                        let title = pick("AI 요청을 처리하지 못했습니다", "The AI request failed");
+                        // Nothing depends on the reply.
+                        drop(this.ask(title.into(), error_text(&e), pick("확인", "OK").into(), window, cx));
+                    }
                     Err(e) => this.say(error_text(&e), true, cx),
                 }
             })
@@ -151,7 +333,7 @@ impl Commander {
         .detach();
     }
 
-    fn show_answer(&mut self, tidied: Tidied, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_plan(&mut self, tidied: Tidied, window: &mut Window, cx: &mut Context<Self>) {
         let mut note = format!("{}: {}", pick("AI 설명", "AI says"), tidied.summary);
         if tidied.dropped > 0 {
             note += &match lang() {
@@ -167,22 +349,48 @@ impl Commander {
             self.submit(tidied.plan, Submit { note: Some(note), ..Submit::preview() }, window, cx);
         }
     }
+
+    fn show_rule(&mut self, rule: Rule, renaming: Option<Renaming>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(renaming) = renaming else { return };
+        match renaming.dialog {
+            // Without effect if it was closed meanwhile.
+            Some(dialog) => drop(dialog.update(cx, |dialog, cx| {
+                dialog.apply(&rule, cx);
+                // Enter should go on to the preview now, not ask again.
+                if let Some(first) = dialog.initial_focus(cx) {
+                    first.focus(window, cx);
+                }
+            })),
+            None => {
+                self.open_modal(window, cx, |window, cx| {
+                    let mut dialog = MultiRenameDialog::new(renaming.batch, true, window, cx);
+                    dialog.apply(&rule, cx);
+                    dialog
+                });
+            }
+        }
+    }
+}
+
+fn nothing_to_send() -> String {
+    let text = "보낼 항목이 없습니다. 숨긴 항목과 보호 대상은 보내지 않습니다.";
+    pick(text, "Nothing to send. Hidden and protected items are never sent.").into()
 }
 
 fn call(
-    job: &Job,
+    work: &Work,
     service: &Service,
     client: Client,
     key: Option<&Secret>,
     cancel: &Cancel,
     received: &AtomicUsize,
     dir: &Path,
-) -> Result<Tidied, Error> {
-    let request = job.request();
+) -> Result<Answer, Error> {
+    let request = work.request();
     let mut progress = |n| received.store(n, Ordering::Relaxed);
     let reply = client.send(service, key, &request, cancel, &mut progress);
     let usage = reply.as_ref().map(|reply| reply.usage).unwrap_or_default();
-    let result = reply.and_then(|reply| job.plan(&reply.text));
+    let result = reply.and_then(|reply| work.read(&reply.text));
     if !matches!(
         result,
         Err(Error::Address | Error::NotEncrypted | Error::KeyInTheClear | Error::Offline | Error::NoModel | Error::NoKey)
@@ -191,7 +399,7 @@ fn call(
             time_ms: jiff::Timestamp::now().as_millisecond(),
             host: service.address.host().into(),
             model: service.model.clone(),
-            items: job.len(),
+            items: work.items(),
             bytes: service.body(&request).to_string().len(),
             input: usage.input,
             output: usage.output,
@@ -229,4 +437,18 @@ fn log_item(i: usize, e: &log::Entry) -> PickItem {
     };
     let label = format!("{}  {}  {}", format_date(Some(e.time_ms)), e.host, e.model);
     PickItem { id: i.to_string(), label: label.into(), hint: hint.into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_word_says_what_is_asked_for() {
+        assert_eq!(Task::parse("선택: 이번 달 PDF"), (Task::Select, "이번 달 PDF"));
+        assert_eq!(Task::parse("Rename : date: first"), (Task::Rename, "date: first"));
+        assert_eq!(Task::parse("이름 순서대로 폴더로 나눠 줘"), (Task::Tidy, "이름 순서대로 폴더로 나눠 줘"));
+        assert_eq!(Task::parse("선택한 파일 정리: 월별로"), (Task::Tidy, "선택한 파일 정리: 월별로"));
+        assert_eq!(Task::parse(" "), (Task::Tidy, ""));
+    }
 }

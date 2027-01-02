@@ -7,10 +7,10 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 
-use crate::i18n::{issue_text, t, tf};
+use crate::i18n::{pick, issue_text, t, tf};
 use crate::icons::icon;
 use crate::paths::{common_parent, dirname};
-use crate::plan::{is_blocked, issues_by_op, kind_text, kinds, op_name};
+use crate::plan::{reasons, is_blocked, issues_by_op, kind_text, kinds, op_name};
 use crate::theme::theme;
 use crate::ui::modal::{Frame, Modal};
 use crate::ui::widgets::{Kind, Press, button, cut};
@@ -149,6 +149,7 @@ impl Modal for ConfirmDialog {
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(div().text_color(c.dim).child(t("confirm.highNote")))
+                .child(row(pick("이유", "Why").into(), reasons(&self.report)))
             })
             .child(
                 div()

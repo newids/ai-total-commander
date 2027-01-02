@@ -2,6 +2,7 @@
 //! feature's commands, dialogs and texts needs no edits outside its file.
 pub mod ai;
 pub mod archive;
+pub mod conditions;
 pub mod history;
 pub mod layout;
 pub mod multi_rename;

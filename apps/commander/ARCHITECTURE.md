@@ -79,15 +79,20 @@ becomes active. A test checks the contrast of every built-in theme.
   for all of them in one place.
 - `keys.rs`: the credential store of the system. A key belongs to an origin, so changing the address
   never sends it elsewhere.
-- `tidy.rs`: the one task so far. Items are numbered, and the answer refers to the numbers. It
+- `tidy.rs`: a tidy-up plan. Items are numbered, and the answer refers to the numbers. It
   becomes a plan with origin `Ai` whose scope is the open folders; the engine checks it like any other.
+- `select.rs`: a sentence becomes `Conditions`. Only the sentence and the date are sent, no names.
+- `rename.rs`: a sentence and up to 20 names become a `Rule` for the multi-rename dialog.
 - `log.rs`: what was sent when, without contents.
 
 In the app: `state/ai.rs` (settings, error texts), `features/ai.rs` (the flow), `dialogs/ai_settings.rs`,
-`dialogs/ai_send.rs` (consent, waiting). No model is built in as a default: the person picks one from
-the list of the provider. To add a task, build a `Request` with a schema, turn the answer into a
-`Plan`, and go through `ConsentDialog` and `submit`. Nothing may be sent without the first or change
-files without the second.
+`dialogs/ai_ask.rs` (the request), `dialogs/ai_send.rs` (consent, waiting). No model is built in as a default: the person picks one from
+the list of the provider. To add a task, add it to `Task`, `Work` and `Answer` in `features/ai.rs`:
+a `Request` with a schema, what is sent in words (`Work::facts`), and where the answer is shown.
+Nothing may be sent without `ConsentDialog` or change files without `submit`.
+
+Conditions (`state/conditions.rs`, `features/conditions.rs`) work without AI. `Tab::only` is a filter
+beside the quick filter; both apply together, and it ends when the tab goes to another folder.
 
 ## Features
 

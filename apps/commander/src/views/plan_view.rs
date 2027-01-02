@@ -6,10 +6,11 @@ use gpui::{
 };
 
 use crate::app::Commander;
-use crate::i18n::{issue_text, t, tf};
+use crate::i18n::{pick, issue_text, t, tf};
 use crate::icons::icon;
 use crate::keymap::chord_of;
 use crate::paths::dirname;
+use crate::plan::reasons;
 use crate::state::preview::Mark;
 use crate::theme::theme;
 use crate::ui::list::{ROW, virtual_list};
@@ -341,6 +342,10 @@ impl Commander {
                 .children(preview.plan.command.as_ref().map(|command| {
                     cut(format!("{}: {command}", t("plan.command"))).text_color(c.dim)
                 }))
+                .when(high, |el| {
+                    let why = format!("{}: {}", pick("위험도가 높은 이유", "Why the risk is high"), reasons(&preview.report));
+                    el.child(cut(why).text_color(c.dim))
+                })
                 .children(preview.note.as_ref().map(|note| div().child(note.clone())))
                 .children(blocked)
                 .child(

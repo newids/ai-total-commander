@@ -31,7 +31,9 @@ impl Commander {
         let c = theme();
         let tab = self.panes[side].tab();
         let empty = tab.listing.is_some() && tab.visible_len() == 0;
-        let note = if tab.filter().is_empty() {
+        let note = if tab.filter().is_empty() && tab.is_filtered() {
+            pick("조건에 맞는 항목이 없습니다. Esc로 조건을 지웁니다.", "Nothing fits the conditions. Press Esc to clear them.").into()
+        } else if tab.filter().is_empty() {
             t("list.empty")
         } else {
             tf("list.noMatch", &[("q", tab.filter().into())])

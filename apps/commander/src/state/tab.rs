@@ -1,5 +1,6 @@
 //! One tab of a pane: a folder listing with sort order, filter, cursor and selection
 //! (tab.svelte.ts).
+use crate::state::conditions::Filter;
 use std::collections::HashMap;
 
 use cmdr_core::{Entry, Listing};
@@ -24,6 +25,8 @@ pub struct Tab {
     pub sort_key: SortKey,
     pub sort_asc: bool,
     filter: String,
+    /// Only items that fit are shown.
+    only: Option<Filter>,
     /// Indices of the entries that pass the filter. None without a filter.
     passing: Option<Vec<usize>>,
     /// Index into the visible rows, ".." included.
@@ -51,6 +54,7 @@ impl Tab {
             sort_key,
             sort_asc,
             filter: String::new(),
+            only: None,
             passing: None,
             cursor: 0,
             list: ListState::new(),
@@ -276,11 +280,34 @@ impl Tab {
         }
     }
 
+    /// The conditions that items have to fit to be shown.
+    pub fn only(&self) -> Option<&Filter> {
+        self.only.as_ref()
+    }
+
+    pub fn show_only(&mut self, only: Option<Filter>) {
+        let name = self.current_name();
+        self.only = only;
+        self.apply_filter();
+        self.cursor_to(name.as_deref(), 0);
+    }
+
+    /// Some items may not be shown.
+    pub fn is_filtered(&self) -> bool {
+        self.passing.is_some()
+    }
+
     fn apply_filter(&mut self) {
-        self.passing = quick_filter(&self.filter).map(|re| {
-            let hits = self.entries().iter().enumerate().filter(|(_, e)| re.is_match(&nfc(&e.name)));
-            hits.map(|(i, _)| i).collect()
-        });
+        let typed = quick_filter(&self.filter);
+        if typed.is_none() && self.only.is_none() {
+            self.passing = None;
+            return;
+        }
+        let passes = |e: &Entry| {
+            typed.as_ref().is_none_or(|re| re.is_match(&nfc(&e.name))) && self.only.as_ref().is_none_or(|f| f.fits(e))
+        };
+        let hits = self.entries().iter().enumerate().filter(|(_, e)| passes(e));
+        self.passing = Some(hits.map(|(i, _)| i).collect());
     }
 
     /// Sorts by the column, or reverses the order when it is the current one.
@@ -348,6 +375,7 @@ impl Tab {
         } else {
             self.selected.clear();
             self.filter.clear();
+            self.only = None;
             self.opened.clear();
         }
         self.error = None;
@@ -454,6 +482,23 @@ mod tests {
         t.move_to(1);
         t.set_filter("");
         assert_eq!((t.count(), t.current().unwrap().name.as_str()), (4, "사진"));
+    }
+
+    #[test]
+    fn conditions_stay_until_another_folder() {
+        let mut t = tab(&["a.txt", "b.pdf", "ba.txt"]);
+        let mut typed = crate::state::conditions::Typed::default();
+        typed.texts[0] = "*.txt".into();
+        t.show_only(typed.read().ok());
+        assert_eq!(t.visible_len(), 2);
+        t.set_filter("b");
+        assert_eq!(t.visible_len(), 1);
+        t.set_filter("");
+        load(&mut t, listing(r"C:\d", &["a.txt", "b.pdf"]), None);
+        assert!(t.is_filtered());
+        assert_eq!(t.visible_len(), 1);
+        load(&mut t, listing(r"C:\other", &["x"]), None);
+        assert!(!t.is_filtered());
     }
 
     #[test]

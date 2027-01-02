@@ -592,6 +592,8 @@ impl Commander {
         if !self.tab().filter().is_empty() {
             self.tab_mut().set_filter("");
             self.sync_filter(self.active, cx);
+        } else if self.preview.is_none() && self.tab().only().is_some() {
+            self.tab_mut().show_only(None);
         } else if self.preview.is_some() {
             self.cancel_preview(window, cx);
         }

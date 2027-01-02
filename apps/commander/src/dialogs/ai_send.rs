@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use cmdr_ai::Service;
-use cmdr_ai::tidy::Job;
 use gpui::{AnyElement, App, Context, DismissEvent, EventEmitter, FocusHandle, Window, div, prelude::*, px};
 
 use crate::app::Commander;
+use crate::features::ai::Ask;
 use crate::format::{format_size, group};
 use crate::i18n::{Lang, lang, pick, t};
 use crate::state::ai::{policy, provider_name, reach_text};
@@ -17,8 +17,8 @@ use crate::ui::widgets::{Kind, Press, button, cut};
 
 /// Shows exactly what would be sent and to whom. Nothing is sent before the button is pressed.
 pub struct ConsentDialog {
-    job: Option<Job>,
-    service: Service,
+    ask: Option<Ask>,
+    policy: Option<&'static str>,
     /// Everything that is sent, line by line.
     lines: Vec<String>,
     facts: Vec<(&'static str, String)>,
@@ -27,22 +27,13 @@ pub struct ConsentDialog {
 }
 
 impl ConsentDialog {
-    pub fn new(job: Job, service: Service, cx: &mut Context<Self>) -> Self {
-        let request = job.request();
+    pub fn new(ask: Ask, cx: &mut Context<Self>) -> Self {
+        let (request, service) = (ask.work.request(), &ask.service);
         let size = format_size(service.body(&request).to_string().len() as u64);
         let heading = pick("[고정 안내문]", "[fixed instructions]");
         let text = format!("{}\n\n{heading}\n{}", request.content, request.system);
         let to = format!("{} ({}, {})", service.address.host(), provider_name(service.provider), reach_text(service.address.reach));
-        let (what, left_out) = match lang() {
-            Lang::Ko => (
-                format!("요청 문장, 폴더 이름, 항목 {}개의 이름·종류·크기·수정한 날짜", job.len()),
-                format!("{}개 (숨긴 항목, 링크, 보호 대상)", job.left_out),
-            ),
-            Lang::En => (
-                format!("the request, folder names, and name, kind, size and date of {} items", job.len()),
-                format!("{} (hidden, links, protected)", job.left_out),
-            ),
-        };
+        let (what, left_out) = ask.work.facts();
         let facts = vec![
             (pick("받는 곳", "To"), to),
             (pick("모델", "Model"), service.model.clone()),
@@ -52,19 +43,19 @@ impl ConsentDialog {
         ];
         Self {
             lines: text.lines().map(Into::into).collect(),
-            job: Some(job),
-            service,
+            policy: policy(service.provider),
+            ask: Some(ask),
             facts,
             focus: std::array::from_fn(|_| cx.focus_handle()),
         }
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(job) = self.job.take() else { return };
+        let Some(ask) = self.ask.take() else { return };
         cx.emit(DismissEvent);
-        let (app, service) = (Commander::handle(cx), self.service.clone());
+        let app = Commander::handle(cx);
         window.defer(cx, move |window, cx| {
-            app.update(cx, |app, cx| app.send_job(job, service, window, cx));
+            app.update(cx, |app, cx| app.send(ask, window, cx));
         });
     }
 }
@@ -77,7 +68,7 @@ impl Modal for ConsentDialog {
     }
 
     fn stops(&self, _: &App) -> Vec<FocusHandle> {
-        let n = if policy(self.service.provider).is_some() { 3 } else { 2 };
+        let n = if self.policy.is_some() { 3 } else { 2 };
         self.focus[..n].to_vec()
     }
 
@@ -95,7 +86,7 @@ impl Modal for ConsentDialog {
                 .child(div().flex_none().w(px(120.)).text_color(c.dim).child(*name))
                 .child(div().flex_1().min_w_0().child(value.clone()))
         });
-        let note = if policy(self.service.provider).is_some() {
+        let note = if self.policy.is_some() {
             pick(
                 "파일 내용과 전체 경로는 보내지 않습니다. 보낸 내용의 보관 기간은 제공자의 정책을 따릅니다.",
                 "File contents and full paths are not sent. How long it is kept depends on the provider's policy.",
@@ -132,7 +123,7 @@ impl Modal for ConsentDialog {
     fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let send = cx.listener(|this, _: &Press, window, cx| this.send(window, cx));
         let cancel = cx.listener(|_, _: &Press, _, cx| cx.emit(DismissEvent));
-        let link = policy(self.service.provider).map(|url| {
+        let link = self.policy.map(|url| {
             let label = pick("제공자의 개인정보 정책", "Provider's privacy policy");
             button("policy", label, Kind::Normal, false, &self.focus[2], move |_, _, cx| cx.open_url(url))
         });
@@ -151,6 +142,8 @@ impl Modal for ConsentDialog {
 /// Shown until the answer is there. Closing it cancels the request.
 pub struct WaitDialog {
     to: String,
+    /// What happens with the answer.
+    outcome: &'static str,
     /// Characters received.
     received: Arc<AtomicUsize>,
     since: Instant,
@@ -158,7 +151,7 @@ pub struct WaitDialog {
 }
 
 impl WaitDialog {
-    pub fn new(service: &Service, received: Arc<AtomicUsize>, cx: &mut Context<Self>) -> Self {
+    pub fn new(service: &Service, outcome: &'static str, received: Arc<AtomicUsize>, cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
@@ -169,7 +162,7 @@ impl WaitDialog {
         })
         .detach();
         let to = format!("{} · {}", service.address.host(), service.model);
-        Self { to, received, since: Instant::now(), cancel: cx.focus_handle() }
+        Self { to, outcome, received, since: Instant::now(), cancel: cx.focus_handle() }
     }
 }
 
@@ -195,17 +188,13 @@ impl Modal for WaitDialog {
             Lang::Ko => format!("{seconds}초 지남, 받은 글자 {n}자"),
             Lang::En => format!("{seconds} s, {n} characters received"),
         };
-        let note = pick(
-            "받은 계획은 미리보기로 보여 주며, 실행을 누르기 전에는 파일이 바뀌지 않습니다.",
-            "The plan is shown for review. No file changes until you run it.",
-        );
         div()
             .flex()
             .flex_col()
             .gap(px(6.))
             .child(cut(self.to.clone()))
             .child(state)
-            .child(div().text_color(theme().dim).child(note))
+            .child(div().text_color(theme().dim).child(self.outcome))
             .into_any_element()
     }
 

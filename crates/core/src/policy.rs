@@ -333,8 +333,14 @@ pub fn analyze(plan: &Plan) -> Analysis {
     if violations.is_empty() {
         find_conflicts(plan, &mut ops);
     }
+    let reasons = risk_reasons(plan, &ops);
     let report = PlanReport {
-        risk: risk(plan, &ops),
+        risk: match (plan.operations.is_empty(), reasons.is_empty()) {
+            (true, _) => Risk::Low,
+            (_, true) => Risk::Medium,
+            (_, false) => Risk::High,
+        },
+        reasons,
         violations,
         conflicts: ops.iter().filter_map(|p| p.conflict.clone()).collect(),
         counts: count(plan),
@@ -566,19 +572,142 @@ fn count(plan: &Plan) -> Counts {
     counts
 }
 
-fn risk(plan: &Plan, ops: &[Planned]) -> Risk {
-    if plan.operations.is_empty() {
-        return Risk::Low;
-    }
-    let high = plan.operations.len() >= HIGH_RISK_OPS
-        || plan.operations.iter().any(|op| op.kind == OpKind::Trash)
-        || plan.operations.iter().zip(ops).any(|(op, planned)| {
+/// People know what they ask for with a key, so a second question for every copy into a synced folder
+/// would only teach them to agree. What a model or another program proposes is judged more strictly.
+fn risk_reasons(plan: &Plan, ops: &[Planned]) -> Vec<RiskReason> {
+    let mut reasons = Vec::new();
+    let mut add = |reason, applies: bool| {
+        if applies {
+            reasons.push(reason);
+        }
+    };
+    let all = || plan.operations.iter().zip(ops);
+    add(
+        RiskReason::ManyItems,
+        plan.operations.len() >= HIGH_RISK_OPS,
+    );
+    add(
+        RiskReason::Trash,
+        all().any(|(op, _)| op.kind == OpKind::Trash),
+    );
+    add(
+        RiskReason::OtherVolume,
+        all().any(|(op, planned)| {
             op.kind == OpKind::Move
                 && planned
                     .source
                     .as_ref()
                     .zip(planned.target.as_ref())
                     .is_some_and(|(source, target)| !paths::same_volume(source, target))
-        });
-    if high { Risk::High } else { Risk::Medium }
+        }),
+    );
+    if plan.origin != Origin::User {
+        let made: HashSet<PathBuf> = all()
+            .filter(|(op, _)| op.kind == OpKind::Mkdir)
+            .filter_map(|(_, planned)| planned.target.as_deref().map(key))
+            .collect();
+        let nested = |dir: &PathBuf| dir.parent().is_some_and(|parent| made.contains(parent));
+        let moves_folder = |(op, planned): (&Operation, &Planned)| {
+            op.kind == OpKind::Move
+                && planned
+                    .source
+                    .as_deref()
+                    .is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+        };
+        add(
+            RiskReason::Structure,
+            made.iter().any(nested) || all().any(moves_folder),
+        );
+        let synced = SyncedFolders::new();
+        add(
+            RiskReason::Synced,
+            ops.iter()
+                .flat_map(|planned| [&planned.source, &planned.target])
+                .flatten()
+                .any(|path| synced.contain(path)),
+        );
+    }
+    reasons
+}
+
+/// The folders that OneDrive, Dropbox, iCloud and Google Drive use unless told otherwise. One that
+/// was put somewhere else is only known for OneDrive on Windows.
+struct SyncedFolders {
+    home: Option<PathBuf>,
+    named: Vec<PathBuf>,
+}
+
+impl SyncedFolders {
+    fn new() -> Self {
+        let real = |p: PathBuf| paths::canonicalize(&p).unwrap_or(p);
+        let named = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
+        Self {
+            home: std::env::home_dir().filter(|h| h.is_absolute()).map(real),
+            named: named
+                .iter()
+                .filter_map(std::env::var_os)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.parent().is_some())
+                .map(real)
+                .collect(),
+        }
+    }
+
+    fn contain(&self, path: &Path) -> bool {
+        if self.named.iter().any(|dir| within(path, dir)) {
+            return true;
+        }
+        let Some(home) = &self.home else { return false };
+        let (path, home) = (key(path), key(home));
+        let Ok(rest) = path.strip_prefix(&home) else {
+            return false;
+        };
+        let mut parts = rest
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+        let first = parts.next().unwrap_or_default();
+        match first.as_str() {
+            "icloud drive" | "iclouddrive" | "google drive" | "googledrive" => true,
+            "library" => matches!(
+                parts.next().as_deref(),
+                Some("cloudstorage" | "mobile documents")
+            ),
+            // "OneDrive - Company", "Dropbox (Personal)"
+            _ => ["onedrive", "dropbox"].iter().any(|name| {
+                first
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '-', '(']))
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synced_folders() {
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        let home = Path::new(root).join("u").join("me");
+        let synced = SyncedFolders {
+            home: Some(home.clone()),
+            named: vec![Path::new(root).join("work").join("Cloud")],
+        };
+        for path in [
+            "OneDrive/a",
+            "OneDrive - Company/a",
+            "Dropbox (Personal)/a",
+            "Library/CloudStorage/x/a",
+            "iCloudDrive",
+            "Google Drive/b",
+        ] {
+            assert!(synced.contain(&home.join(path)), "{path}");
+        }
+        for path in ["Documents/OneDrive/a", "onedrives/a", "Library/x", "a", ""] {
+            assert!(!synced.contain(&home.join(path)), "{path}");
+        }
+        assert!(synced.contain(&Path::new(root).join("work").join("Cloud").join("a")));
+        assert!(!synced.contain(&Path::new(root).join("OneDrive")));
+    }
 }

@@ -8,7 +8,7 @@ use cmdr_core::{Entry, OpKind, Operation, Origin, Plan, is_protected};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Error, Request};
+use crate::{Error, Request, json_part, short};
 
 /// More would not fit the answer of many models.
 pub const MAX_ITEMS: usize = 400;
@@ -211,7 +211,7 @@ impl Job {
         let mut scope_roots = vec![self.folder.to_string_lossy().into_owned()];
         scope_roots.extend(self.other.iter().map(|p| p.to_string_lossy().into_owned()));
         Ok(Tidied {
-            summary: answer.summary.chars().take(500).collect(),
+            summary: short(&answer.summary),
             plan: Plan {
                 id: uuid::Uuid::new_v4().to_string(),
                 origin: Origin::Ai,
@@ -317,13 +317,4 @@ fn operation(
 
 fn fold(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
-}
-
-/// Servers that ignore the schema wrap the JSON in a code block or put their reasoning before it.
-fn json_part(text: &str) -> &str {
-    let text = text.rsplit_once("</think>").map_or(text, |(_, rest)| rest);
-    match (text.find('{'), text.rfind('}')) {
-        (Some(from), Some(to)) if from < to => &text[from..=to],
-        _ => text,
-    }
 }

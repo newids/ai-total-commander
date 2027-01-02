@@ -417,3 +417,111 @@ fn the_engine_still_refuses_protected_targets() {
             .is_empty()
     );
 }
+
+// ---- conditions ----
+
+fn conditions(change: impl Fn(&mut Value)) -> Result<select::Conditions, Error> {
+    let mut answer = json!({ "names": [], "exclude": [], "kind": "any", "min_bytes": null,
+        "max_bytes": null, "from": null, "to": null, "unsupported": null });
+    change(&mut answer);
+    select::conditions(&answer.to_string())
+}
+
+#[test]
+fn a_selection_request_says_nothing_about_files() {
+    let request = select::request(" 이번 달 \"PDF\" ");
+    let content: Value = serde_json::from_str(&request.content).unwrap();
+    assert_eq!(content["request"], "이번 달 \"PDF\"");
+    assert_eq!(content.as_object().unwrap().len(), 2);
+    let (_, schema) = request.schema.unwrap();
+    let properties = schema["properties"].as_object().unwrap();
+    assert_eq!(
+        properties.len(),
+        schema["required"].as_array().unwrap().len()
+    );
+}
+
+#[test]
+fn answers_become_conditions() {
+    let all = conditions(|a| {
+        a["names"] = json!([" *.pdf ", "", "a;b,c*"]);
+        a["kind"] = json!("file");
+        a["min_bytes"] = json!(10485760);
+        a["from"] = json!("2026-12-01");
+        a["unsupported"] = json!(" 내용은 볼 수 없습니다. ");
+    })
+    .unwrap();
+    assert_eq!(all.names, ["*.pdf", "a?b?c*"]);
+    assert_eq!(all.from, Some(jiff::civil::date(2026, 12, 1)));
+    assert_eq!(all.unsupported.as_deref(), Some("내용은 볼 수 없습니다."));
+    assert!(!all.is_empty());
+    let none = conditions(|a| {
+        a["names"] = json!(["*.txt", "*"]);
+        a["min_bytes"] = json!(0);
+        a["to"] = json!("");
+        a["unsupported"] = json!("x");
+    });
+    assert!(none.unwrap().is_empty());
+    for (key, bad) in [
+        ("from", json!("soon")),
+        ("kind", json!("x")),
+        ("max_bytes", json!(-1)),
+    ] {
+        assert!(
+            matches!(
+                conditions(|a| a[key] = bad.clone()),
+                Err(Error::BadReply(_))
+            ),
+            "{key}"
+        );
+    }
+}
+
+// ---- rename rules ----
+
+#[test]
+fn a_rename_request_has_a_few_names() {
+    let (_dir, entries) = folder(&["a b.txt", ".env", "server.pem", ".hidden"]);
+    assert_eq!(rename::examples(&entries), ["a b.txt"]);
+    let many: Vec<_> = (0..90)
+        .map(|i| Entry {
+            name: i.to_string(),
+            ..entries[0].clone()
+        })
+        .collect();
+    let many: Vec<_> = many
+        .into_iter()
+        .map(|e| Entry {
+            path: "/x/y".into(),
+            hidden: false,
+            ..e
+        })
+        .collect();
+    let some = rename::examples(&many);
+    assert_eq!(
+        (some.len(), some[0].as_str(), some[19].as_str()),
+        (20, "0", "85")
+    );
+    assert!(rename::examples(&[]).is_empty());
+    let content: Value = serde_json::from_str(&rename::request("x", &some).content).unwrap();
+    assert_eq!(content["examples"][1], "4");
+}
+
+#[test]
+fn answers_become_rename_rules() {
+    let good = json!({ "name_mask": "[Y]-[N]", "ext_mask": "[E]", "search": " ", "replace": "_",
+        "regex": false, "case_sensitive": false, "include_ext": false, "letter_case": "ext_lower",
+        "start": 1, "step": 1, "digits": 99, "summary": "날짜를 붙입니다.", "problem": "" });
+    let rule = rename::rule(&good.to_string()).unwrap();
+    assert_eq!((rule.digits, rule.problem.as_deref()), (20, None));
+    assert_eq!(rule.letter_case, rename::LetterCase::ExtLower);
+    for (key, bad) in [
+        ("search", json!("a\nb")),
+        ("replace", json!("x".repeat(501))),
+        ("regex", json!("no")),
+    ] {
+        let mut answer = good.clone();
+        answer[key] = bad;
+        assert!(rename::rule(&answer.to_string()).is_err(), "{key}");
+    }
+}

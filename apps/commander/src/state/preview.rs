@@ -278,7 +278,7 @@ mod tests {
             .map(|o| Issue { op_id: Some(o.id.clone()), code: "target_exists".into(), message: String::new() })
             .collect();
         let report =
-            PlanReport { risk: Risk::Medium, violations: vec![], conflicts, counts: Counts::default() };
+            PlanReport { risk: Risk::Medium, reasons: vec![], violations: vec![], conflicts, counts: Counts::default() };
         PlanPreview::new(plan, report, 1, None)
     }
 

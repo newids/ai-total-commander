@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, Role, Window, div, prelude::*, px,
+    AnyElement, Context, Div, FontWeight, MouseButton, Role, SharedString, Stateful, Window, div, prelude::*, px,
 };
 
 use crate::app::{Commander, Side, side_name};
@@ -41,6 +41,7 @@ impl Commander {
             .child(self.render_path(side, cx))
             .children(self.render_error(side, cx))
             .child(self.render_list(side, cx))
+            .children(self.render_only(side, cx))
             .child(self.render_status(side))
             .into_any_element()
     }
@@ -266,20 +267,6 @@ impl Commander {
     fn render_error(&self, side: Side, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let c = theme();
         let error = self.panes[side].tab().error.clone()?;
-        let small = |id, label| {
-            div()
-                .id(id)
-                .flex_none()
-                .px(px(10.))
-                .py(px(2.))
-                .border_1()
-                .border_color(c.field_line)
-                .rounded(px(4.))
-                .bg(c.raised)
-                .text_color(c.text)
-                .hover(|s| s.border_color(c.accent))
-                .child(label)
-        };
         Some(
             div()
                 .flex()
@@ -305,6 +292,40 @@ impl Commander {
         )
     }
 
+    /// Says that not everything is shown, as long as conditions apply.
+    fn render_only(&self, side: Side, cx: &mut Context<Self>) -> Option<Div> {
+        let c = theme();
+        let only = self.panes[side].tab().only()?;
+        let change = cx.listener(move |this, _, window, cx| {
+            this.activate(side, window, cx);
+            this.run("select.conditions", window, cx);
+        });
+        let all = cx.listener(move |this, _, window, cx| {
+            this.activate(side, window, cx);
+            if this.preview.is_none() {
+                this.panes[side].tab_mut().show_only(None);
+            }
+            cx.notify();
+        });
+        let conditions = only.describe();
+        let text = format!("{}: {conditions}", pick("조건에 맞는 항목만 표시", "Only items that fit"));
+        let row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(4.))
+            .border_t_1()
+            .border_color(c.line)
+            .bg(c.cursor)
+            .child(icon("search", 12., c.text))
+            .child(cut(text).flex_1().id("only").tooltip(tip(conditions)))
+            .child(small("only-change", pick("고치기", "Change")).on_click(change))
+            .child(small("only-clear", pick("모두 표시", "Show all")).on_click(all));
+        Some(row)
+    }
+
     fn render_status(&self, side: Side) -> Div {
         let c = theme();
         let pane = &self.panes[side];
@@ -315,7 +336,7 @@ impl Commander {
             div().font_weight(FontWeight::BOLD).child(text)
         } else if self.is_linked(side) && tab.listing.is_none() {
             div()
-        } else if !tab.filter().is_empty() {
+        } else if tab.is_filtered() {
             let total = tab.dirs + tab.files;
             div().child(tf("status.shown", &[("n", tab.visible_len().into()), ("total", total.into())]))
         } else {
@@ -340,4 +361,23 @@ impl Commander {
             .child(right)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
     }
+}
+
+/// A button for a line in a pane. Never takes the focus from the list.
+fn small(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+    let c = theme();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .flex_none()
+        .px(px(10.))
+        .py(px(2.))
+        .border_1()
+        .border_color(c.field_line)
+        .rounded(px(4.))
+        .bg(c.raised)
+        .text_color(c.text)
+        .hover(|s| s.border_color(c.accent))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .child(label.into())
 }

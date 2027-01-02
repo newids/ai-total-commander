@@ -113,6 +113,20 @@ pub enum Risk {
     High,
 }
 
+/// Why the risk of a plan is high.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RiskReason {
+    ManyItems,
+    Trash,
+    OtherVolume,
+    /// Folders within new folders, or whole folders that move. Only for plans not made by a person.
+    Structure,
+    /// In a folder that a cloud service keeps the same on other devices. Only for plans not made by
+    /// a person.
+    Synced,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Issue {
@@ -143,6 +157,9 @@ pub struct Counts {
 #[serde(rename_all = "camelCase")]
 pub struct PlanReport {
     pub risk: Risk,
+    /// Not empty exactly if `risk` is high.
+    #[serde(default)]
+    pub reasons: Vec<RiskReason>,
     /// Policy violations. Any violation means the plan must not run.
     pub violations: Vec<Issue>,
     /// Per-operation problems (name clash, missing source). Those operations are skipped.

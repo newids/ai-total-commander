@@ -1,9 +1,9 @@
 //! Building plans and reading reports (plan.ts). Every file change goes through one of these.
 use std::collections::{HashMap, HashSet};
 
-use cmdr_core::{Entry, Issue, OpKind, Operation, Origin, Plan, PlanReport};
+use cmdr_core::{Entry, Issue, OpKind, Operation, Origin, Plan, PlanReport, RiskReason};
 
-use crate::i18n::{t, tf};
+use crate::i18n::{pick, t, tf};
 use crate::paths::{basename, common_parent, dirname, fold, join, split_ext};
 
 pub fn op(kind: OpKind, source: Option<&str>, target: Option<String>) -> Operation {
@@ -208,6 +208,21 @@ impl Tree {
         self.by_path.entry(fold(path)).or_insert(index);
         index
     }
+}
+
+/// Why the risk is high, in a few words. Empty if it is not.
+pub fn reasons(report: &PlanReport) -> String {
+    let text = |reason: &RiskReason| match reason {
+        RiskReason::ManyItems => pick("작업 100개 이상", "100 operations or more"),
+        RiskReason::Trash => pick("휴지통으로 이동", "moves items to the trash"),
+        RiskReason::OtherVolume => pick("다른 드라이브로 이동", "moves to another drive"),
+        RiskReason::Structure => pick("폴더 구조 변경", "changes the folder structure"),
+        RiskReason::Synced => pick(
+            "클라우드 동기화 폴더(다른 기기에도 반영됨)",
+            "folder synced with a cloud service (other devices change too)",
+        ),
+    };
+    report.reasons.iter().map(text).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
