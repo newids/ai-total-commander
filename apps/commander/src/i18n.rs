@@ -291,6 +291,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("theme.search", "테마 이름 검색", "Search themes"),
     ("theme.problem", "색 테마를 읽지 못해 기본 테마를 씁니다. {e}", "The colour theme cannot be read, so the default one is used. {e}"),
     ("settings.search", "설정 검색", "Search settings"),
+    ("meaning.question", "찾을 내용", "What to find"),
+    ("meaning.hint", "예: 환불 조건이 나온 계약서", "For example: contracts that say when money is paid back"),
     ("cond.names", "이름 (예: *.pdf; 보고서*)", "Name (for example *.pdf; report*)"),
     ("cond.exclude", "제외할 이름", "Names to leave out"),
     ("cond.min", "최소 크기 (예: 10 MB)", "Smallest size (for example 10 MB)"),

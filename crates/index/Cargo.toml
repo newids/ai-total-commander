@@ -1,0 +1,19 @@
+[package]
+name = "cmdr-index"
+version = "0.1.0"
+license = "Apache-2.0"
+edition = "2024"
+description = "Commander AI: the index for finding documents by meaning. UI-independent; sends nothing by itself."
+
+[dependencies]
+cfb = "0.17"
+cmdr-ai = { path = "../ai" }
+cmdr-core = { path = "../core" }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+pdf-extract = "0.12"
+quick-xml = "0.42"
+rusqlite = { version = "0.44", features = ["bundled"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+tempfile = "3"

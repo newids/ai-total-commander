@@ -10,13 +10,15 @@ use crate::ui::picker::{PickItem, Picker};
 
 pub const COMMANDS: &[Command] = &[Command::new("app.settings", ("설정", "Settings"), &["Ctrl+,"], open).safe()];
 
-const ITEMS: [&str; 9] = [
+const ITEMS: [&str; 11] = [
     "theme.pick",
     "view.themeSystem",
     "theme.folder",
     "theme.export",
     "view.language",
     "ai.settings",
+    "ai.embedding",
+    "ai.folders",
     "ai.log",
     "layout.linked",
     "layout.classic",

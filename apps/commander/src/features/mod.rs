@@ -5,6 +5,7 @@ pub mod archive;
 pub mod conditions;
 pub mod history;
 pub mod layout;
+pub mod meaning;
 pub mod multi_rename;
 pub mod palette;
 pub mod queue;

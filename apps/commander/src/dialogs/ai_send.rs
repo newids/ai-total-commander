@@ -15,11 +15,25 @@ use crate::theme::theme;
 use crate::ui::modal::{Frame, Modal};
 use crate::ui::widgets::{Kind, Press, button, cut};
 
+/// What a person agrees to.
+pub struct Consent<'a> {
+    pub service: &'a Service,
+    pub what: String,
+    pub left_out: String,
+    pub size: String,
+    /// What is sent, line by line.
+    pub text: String,
+    /// What to know about it, in a sentence.
+    pub note: &'static str,
+}
+
+type Send = Box<dyn FnOnce(&mut Commander, &mut Window, &mut Context<Commander>)>;
+
 /// Shows exactly what would be sent and to whom. Nothing is sent before the button is pressed.
 pub struct ConsentDialog {
-    ask: Option<Ask>,
+    send: Option<Send>,
     policy: Option<&'static str>,
-    /// Everything that is sent, line by line.
+    note: &'static str,
     lines: Vec<String>,
     facts: Vec<(&'static str, String)>,
     /// Send, cancel, policy.
@@ -27,35 +41,53 @@ pub struct ConsentDialog {
 }
 
 impl ConsentDialog {
-    pub fn new(ask: Ask, cx: &mut Context<Self>) -> Self {
-        let (request, service) = (ask.work.request(), &ask.service);
-        let size = format_size(service.body(&request).to_string().len() as u64);
-        let heading = pick("[고정 안내문]", "[fixed instructions]");
-        let text = format!("{}\n\n{heading}\n{}", request.content, request.system);
+    pub fn new(
+        consent: Consent,
+        send: impl FnOnce(&mut Commander, &mut Window, &mut Context<Commander>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let service = consent.service;
         let to = format!("{} ({}, {})", service.address.host(), provider_name(service.provider), reach_text(service.address.reach));
-        let (what, left_out) = ask.work.facts();
         let facts = vec![
             (pick("받는 곳", "To"), to),
             (pick("모델", "Model"), service.model.clone()),
-            (pick("보내는 것", "What"), what),
-            (pick("보내지 않는 항목", "Left out"), left_out),
-            (pick("크기", "Size"), size),
+            (pick("보내는 것", "What"), consent.what),
+            (pick("보내지 않는 항목", "Left out"), consent.left_out),
+            (pick("크기", "Size"), consent.size),
         ];
         Self {
-            lines: text.lines().map(Into::into).collect(),
+            lines: consent.text.lines().map(Into::into).collect(),
             policy: policy(service.provider),
-            ask: Some(ask),
+            note: consent.note,
+            send: Some(Box::new(send)),
             facts,
             focus: std::array::from_fn(|_| cx.focus_handle()),
         }
     }
 
+    /// For a request to answer.
+    pub fn for_request(ask: Ask, cx: &mut Context<Self>) -> Self {
+        let request = ask.work.request();
+        let (what, left_out) = ask.work.facts();
+        let heading = pick("[고정 안내문]", "[fixed instructions]");
+        let service = ask.service.clone();
+        let consent = Consent {
+            service: &service,
+            what,
+            left_out,
+            size: format_size(service.body(&request).to_string().len() as u64),
+            text: format!("{}\n\n{heading}\n{}", request.content, request.system),
+            note: pick("파일 내용과 전체 경로는 보내지 않습니다.", "File contents and full paths are not sent."),
+        };
+        Self::new(consent, move |app, window, cx| app.send(ask, window, cx), cx)
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ask) = self.ask.take() else { return };
+        let Some(send) = self.send.take() else { return };
         cx.emit(DismissEvent);
         let app = Commander::handle(cx);
         window.defer(cx, move |window, cx| {
-            app.update(cx, |app, cx| app.send(ask, window, cx));
+            app.update(cx, |app, cx| send(app, window, cx));
         });
     }
 }
@@ -88,13 +120,13 @@ impl Modal for ConsentDialog {
         });
         let note = if self.policy.is_some() {
             pick(
-                "파일 내용과 전체 경로는 보내지 않습니다. 보낸 내용의 보관 기간은 제공자의 정책을 따릅니다.",
-                "File contents and full paths are not sent. How long it is kept depends on the provider's policy.",
+                "보낸 내용의 보관 기간은 제공자의 정책을 따릅니다.",
+                "How long it is kept depends on the provider's policy.",
             )
         } else {
             pick(
-                "파일 내용과 전체 경로는 보내지 않습니다. 보낸 내용의 보관 기간은 이 서버를 운영하는 곳에 확인하세요.",
-                "File contents and full paths are not sent. Ask whoever runs this server how long it is kept.",
+                "보낸 내용의 보관 기간은 이 서버를 운영하는 곳에 확인하세요.",
+                "Ask whoever runs this server how long it is kept.",
             )
         };
         div()
@@ -116,7 +148,7 @@ impl Modal for ConsentDialog {
                     .text_size(px(12.))
                     .children(self.lines.iter().map(|line| div().min_h(px(16.)).child(line.clone()))),
             )
-            .child(div().mt(px(6.)).text_color(c.dim).child(note))
+            .child(div().mt(px(6.)).text_color(c.dim).child(format!("{} {note}", self.note)))
             .into_any_element()
     }
 

@@ -11,6 +11,8 @@ pub enum Error {
     Offline,
     NoModel,
     NoKey,
+    /// This provider has no model for vectors.
+    NoEmbeddings,
     /// The key was refused.
     Key,
     Billing(String),

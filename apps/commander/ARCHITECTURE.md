@@ -94,6 +94,23 @@ Nothing may be sent without `ConsentDialog` or change files without `submit`.
 Conditions (`state/conditions.rs`, `features/conditions.rs`) work without AI. `Tab::only` is a filter
 beside the quick filter; both apply together, and it ends when the tab goes to another folder.
 
+## Finding by meaning
+
+`crates/index` keeps `meaning.db`: the folders a person added, the passages of their documents and one
+vector for each passage. It has no window. `Index::scan` reads and sends nothing; `Index::send` sends
+through `Client::embed`; `Index::search` compares in one pass over all vectors. Each vector carries the
+name of its server and model (`embed::space`), because vectors of different models cannot be compared.
+A model that runs inside the app later only has to produce vectors under a name of its own.
+
+`features/meaning.rs` has the search dialog and the job (scan, consent, send), which goes on when the
+dialogs are closed. `dialogs/index_folders.rs` manages the folders. This is the only feature that sends
+the contents of files. Unless the server is on this computer, `ConsentDialog` comes before every
+transfer, and only while the folder dialog is in front.
+
+Parsers of document formats may panic or never end, and the release build aborts on a panic. So
+`state/reader.rs` starts the app itself with `--read-text FILE`, which `main` handles before any window
+opens. Add a format in `crates/index/src/read.rs`.
+
 ## Features
 
 A feature owns its file in `src/features/` and exports `COMMANDS`. The registry already includes

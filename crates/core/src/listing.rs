@@ -155,7 +155,7 @@ fn has_hidden_attribute(_meta: &Metadata) -> bool {
 
 /// Reading a cloud placeholder would silently download it.
 #[cfg(windows)]
-pub(crate) fn is_cloud_only(meta: &Metadata) -> bool {
+pub fn is_cloud_only(meta: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
@@ -164,7 +164,7 @@ pub(crate) fn is_cloud_only(meta: &Metadata) -> bool {
 }
 
 #[cfg(unix)]
-pub(crate) fn is_cloud_only(_meta: &Metadata) -> bool {
+pub fn is_cloud_only(_meta: &Metadata) -> bool {
     false
 }
 

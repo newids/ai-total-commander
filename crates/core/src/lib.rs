@@ -21,11 +21,12 @@ mod tests;
 
 pub use bytes::{FileBytes, TextPart};
 pub use cancel::Cancel;
+pub use decode::text as decode_text;
 pub use engine::Engine;
 pub use error::CoreError;
 pub use listing::{
-    archived_size, home_dir, list_dir, read_archived, read_online_preview, read_text_preview,
-    roots, single_item,
+    archived_size, home_dir, is_cloud_only as is_online_only, list_dir, read_archived,
+    read_online_preview, read_text_preview, roots, single_item,
 };
 pub use policy::is_protected;
 pub use search::{Found, Line, Query, Tally, search};

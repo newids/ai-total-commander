@@ -24,7 +24,7 @@ use crate::format::{format_date, format_size, group};
 use crate::i18n::{Lang, lang, pick, t};
 use crate::matching::fuzzy;
 use crate::paths::dirname;
-use crate::state::ai::error_text;
+use crate::state::ai::{Purpose, error_text};
 use crate::ui::modal::Modal;
 use crate::ui::picker::{PickItem, Picker};
 
@@ -40,7 +40,7 @@ pub const COMMANDS: &[Command] = &[
     }),
     Command::new("ai.settings", ("AI 연결 설정", "AI connection settings"), &[], |app, w, cx| {
         let settings = app.ai.clone();
-        app.open_modal(w, cx, |window, cx| AiSettingsDialog::new(&settings, window, cx));
+        app.open_modal(w, cx, |window, cx| AiSettingsDialog::new(&settings, Purpose::Chat, window, cx));
     }),
     Command::new("ai.log", ("AI 전송 기록", "AI request log"), &[], show_log),
 ];
@@ -209,7 +209,7 @@ impl Commander {
     /// None if AI cannot be used; the settings are open then.
     fn ai_service(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Service> {
         let problem = if self.ai.enabled {
-            match self.ai.service() {
+            match self.ai.service(Purpose::Chat) {
                 Ok(service) => return Some(service),
                 Err(e) => error_text(&e),
             }
@@ -230,7 +230,7 @@ impl Commander {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let service = self.ai.service().map_err(|e| error_text(&e))?;
+        let service = self.ai.service(Purpose::Chat).map_err(|e| error_text(&e))?;
         if task != Task::Select && self.tab().archive().is_some() {
             let text = "압축 파일 안의 항목은 바꿀 수 없습니다.";
             return Err(pick(text, "Nothing inside an archive can be changed.").into());
@@ -259,7 +259,7 @@ impl Commander {
             self.send(ask, window, cx);
         } else {
             // Shows what would be sent.
-            self.open_modal(window, cx, |_, cx| ConsentDialog::new(ask, cx));
+            self.open_modal(window, cx, |_, cx| ConsentDialog::for_request(ask, cx));
         }
         Ok(())
     }

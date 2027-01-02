@@ -15,7 +15,7 @@ pub struct Entry {
     pub time_ms: i64,
     pub host: String,
     pub model: String,
-    /// Files and folders whose names were sent.
+    /// Files and folders whose names were sent. For vectors: documents whose text was sent.
     pub items: usize,
     pub bytes: usize,
     /// Tokens; 0 when the provider did not say.

@@ -70,6 +70,8 @@ pub struct Commander {
     pub queue: crate::features::queue::Queue,
     /// The search dialog, which keeps its results until the next search.
     pub search: Option<Entity<crate::features::search::SearchDialog>>,
+    /// Finding documents by meaning.
+    pub meaning: crate::features::meaning::Meaning,
     /// The rows of the plan preview, then the buttons below them.
     pub plan_focus: [FocusHandle; 5],
     /// The column being resized, and its width plus the mouse position when that began.
@@ -194,6 +196,7 @@ impl Commander {
             renaming: None,
             queue: crate::features::queue::Queue::new(cx),
             search: None,
+            meaning: Default::default(),
             plan_focus: std::array::from_fn(|_| cx.focus_handle()),
             resizing: None,
             anchor: 0,

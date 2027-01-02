@@ -76,7 +76,7 @@ jobs:
 
       # After the upload, so a failing test still leaves a build to try.
       - name: Core and AI tests
-        run: cargo test --locked -p cmdr-core -p cmdr-ai
+        run: cargo test --locked -p cmdr-core -p cmdr-ai -p cmdr-index
 
       - name: App tests
         run: cargo test --locked -p commander
@@ -115,10 +115,10 @@ jobs:
 
       # After the upload, so a failing check still leaves a build to try.
       - name: Core and AI tests
-        run: cargo test --locked -p cmdr-core -p cmdr-ai
+        run: cargo test --locked -p cmdr-core -p cmdr-ai -p cmdr-index
 
       - name: App tests
         run: cargo test --locked -p commander
 
       - name: Clippy
-        run: cargo clippy --locked -p cmdr-core -p cmdr-ai -p commander --all-targets -- -D warnings
+        run: cargo clippy --locked -p cmdr-core -p cmdr-ai -p cmdr-index -p commander --all-targets -- -D warnings

@@ -1,4 +1,5 @@
 //! The dialogs of the operation flow. See `ui/modal.rs` for how dialogs work.
+pub mod index_folders;
 pub mod ai_ask;
 pub mod ai_send;
 pub mod ai_settings;

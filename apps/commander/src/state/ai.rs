@@ -14,11 +14,21 @@ pub struct AiSettings {
     pub enabled: bool,
     /// Only servers on this computer.
     pub offline: bool,
-    pub provider: Provider,
-    /// Of [`Provider::Compatible`]. The others have a fixed one.
-    pub address: String,
-    /// Keyed by [`provider_key`].
-    pub models: BTreeMap<String, String>,
+    /// Answers requests.
+    #[serde(flatten)]
+    pub chat: Place,
+    /// Makes vectors of texts, for finding documents by meaning.
+    #[serde(deserialize_with = "embedding")]
+    pub embedding: Place,
+}
+
+/// Never a provider without such models, also if the file leaves it out.
+fn embedding<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Place, D::Error> {
+    let mut place = Place::deserialize(from)?;
+    if !Purpose::Embedding.providers().contains(&place.provider) {
+        place.provider = Provider::OpenAi;
+    }
+    Ok(place)
 }
 
 impl Default for AiSettings {
@@ -26,6 +36,42 @@ impl Default for AiSettings {
         Self {
             enabled: false,
             offline: false,
+            chat: Place::default(),
+            // Anthropic has no model for this.
+            embedding: Place { provider: Provider::OpenAi, ..Place::default() },
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Purpose {
+    Chat,
+    Embedding,
+}
+
+impl Purpose {
+    pub fn providers(self) -> &'static [Provider] {
+        match self {
+            Self::Chat => &Provider::ALL,
+            Self::Embedding => &[Provider::OpenAi, Provider::Compatible],
+        }
+    }
+}
+
+/// Where a model is.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Place {
+    pub provider: Provider,
+    /// Of [`Provider::Compatible`]. The others have a fixed one.
+    pub address: String,
+    /// Keyed by [`provider_key`].
+    pub models: BTreeMap<String, String>,
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Self {
             provider: Provider::default(),
             address: Provider::Compatible.default_address().into(),
             models: BTreeMap::new(),
@@ -33,23 +79,40 @@ impl Default for AiSettings {
     }
 }
 
-impl AiSettings {
-    pub fn model(&self, provider: Provider) -> &str {
-        self.models.get(provider_key(provider)).map_or("", String::as_str)
+impl Place {
+    pub fn model(&self) -> &str {
+        self.models.get(provider_key(self.provider)).map_or("", String::as_str)
     }
 
-    pub fn address(&self, provider: Provider) -> &str {
-        if provider == Provider::Compatible { &self.address } else { provider.default_address() }
-    }
-
-    pub fn service(&self) -> Result<Service, Error> {
-        let address = Address::parse(self.address(self.provider))?;
-        address.check(self.offline, false)?;
-        let model = self.model(self.provider).to_string();
+    fn service(&self, offline: bool) -> Result<Service, Error> {
+        let fixed = self.provider != Provider::Compatible;
+        let address = Address::parse(if fixed { self.provider.default_address() } else { &self.address })?;
+        address.check(offline, false)?;
+        let model = self.model().to_string();
         if model.is_empty() {
             return Err(Error::NoModel);
         }
         Ok(Service { provider: self.provider, address, model })
+    }
+}
+
+impl AiSettings {
+    pub fn place(&self, purpose: Purpose) -> &Place {
+        match purpose {
+            Purpose::Chat => &self.chat,
+            Purpose::Embedding => &self.embedding,
+        }
+    }
+
+    pub fn place_mut(&mut self, purpose: Purpose) -> &mut Place {
+        match purpose {
+            Purpose::Chat => &mut self.chat,
+            Purpose::Embedding => &mut self.embedding,
+        }
+    }
+
+    pub fn service(&self, purpose: Purpose) -> Result<Service, Error> {
+        self.place(purpose).service(self.offline)
     }
 }
 
@@ -104,6 +167,10 @@ pub fn error_text(error: &Error) -> String {
         ),
         Error::NoModel => pick("모델을 선택하세요", "Choose a model"),
         Error::NoKey => pick("API 키가 없습니다", "There is no API key"),
+        Error::NoEmbeddings => pick(
+            "이 제공자에는 임베딩 모델이 없습니다",
+            "This provider has no embedding models",
+        ),
         Error::Key => pick("제공자가 API 키를 거절했습니다", "The provider refused the API key"),
         Error::Billing(e) => return with(pick("사용 한도 또는 결제 문제입니다", "A problem with credit or billing"), e),
         Error::Forbidden(e) => return with(pick("이 키로는 쓸 수 없습니다", "Not allowed with this key"), e),
@@ -135,18 +202,33 @@ mod tests {
         let ai: AiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(ai, AiSettings::default());
         assert!(!ai.enabled);
-        assert_eq!(ai.service(), Err(Error::NoModel));
+        assert_eq!(ai.service(Purpose::Chat), Err(Error::NoModel));
+        assert_eq!(ai.embedding.provider, Provider::OpenAi);
+    }
+
+    #[test]
+    fn settings_of_earlier_versions() {
+        let old = r#"{"enabled":true,"provider":"compatible","address":"http://localhost:1/v1","models":{"compatible":"m"}}"#;
+        let ai: AiSettings = serde_json::from_str(old).unwrap();
+        assert!(ai.enabled);
+        assert_eq!(ai.service(Purpose::Chat).unwrap().address.origin(), "http://localhost:1");
+        assert_eq!(ai.service(Purpose::Embedding), Err(Error::NoModel));
+        let ai: AiSettings = serde_json::from_str(r#"{"embedding":{}}"#).unwrap();
+        assert_eq!(ai.embedding.provider, Provider::OpenAi);
+        let again: AiSettings = serde_json::from_str(&serde_json::to_string(&ai).unwrap()).unwrap();
+        assert_eq!(again, ai);
     }
 
     #[test]
     fn only_compatible_servers_have_an_address_of_their_own() {
-        let mut ai = AiSettings { address: "http://localhost:1/v1".into(), ..Default::default() };
-        ai.models.insert("anthropic".into(), "m".into());
-        assert_eq!(ai.service().unwrap().address.host(), "api.anthropic.com");
+        let mut ai = AiSettings::default();
+        ai.chat.address = "http://localhost:1/v1".into();
+        ai.chat.models.insert("anthropic".into(), "m".into());
+        assert_eq!(ai.service(Purpose::Chat).unwrap().address.host(), "api.anthropic.com");
         ai.offline = true;
-        assert_eq!(ai.service(), Err(Error::Offline));
-        ai.provider = Provider::Compatible;
-        ai.models.insert("compatible".into(), "m".into());
-        assert_eq!(ai.service().unwrap().address.origin(), "http://localhost:1");
+        assert_eq!(ai.service(Purpose::Chat), Err(Error::Offline));
+        ai.chat.provider = Provider::Compatible;
+        ai.chat.models.insert("compatible".into(), "m".into());
+        assert_eq!(ai.service(Purpose::Chat).unwrap().address.origin(), "http://localhost:1");
     }
 }

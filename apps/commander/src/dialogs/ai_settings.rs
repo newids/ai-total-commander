@@ -9,7 +9,7 @@ use gpui::{
 use crate::app::Commander;
 use crate::i18n::{Lang, lang, pick, t};
 use crate::matching::fuzzy;
-use crate::state::ai::{AiSettings, error_text, provider_key, provider_name, reach_text};
+use crate::state::ai::{AiSettings, Place, Purpose, error_text, provider_key, provider_name, reach_text};
 use crate::theme::theme;
 use crate::ui::input::TextInput;
 use crate::ui::modal::{Frame, Modal};
@@ -26,6 +26,9 @@ const SAVE: usize = 7;
 const CANCEL: usize = 8;
 
 pub struct AiSettingsDialog {
+    purpose: Purpose,
+    /// As they were.
+    settings: AiSettings,
     enabled: bool,
     offline: bool,
     provider: Provider,
@@ -42,9 +45,10 @@ pub struct AiSettingsDialog {
 
 impl AiSettingsDialog {
     /// `settings` and not the app, which cannot be read while it opens a dialog.
-    pub fn new(settings: &AiSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let address = settings.address.clone();
-        let model = settings.model(settings.provider).to_string();
+    pub fn new(settings: &AiSettings, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let place = settings.place(purpose);
+        let address = place.address.clone();
+        let model = place.model().to_string();
         let field = |label: &'static str, text: String, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut input = TextInput::new(label, "", window, cx);
@@ -53,10 +57,12 @@ impl AiSettingsDialog {
             })
         };
         let this = Self {
+            purpose,
+            settings: settings.clone(),
             enabled: settings.enabled,
             offline: settings.offline,
-            provider: settings.provider,
-            models: settings.models.clone(),
+            provider: place.provider,
+            models: place.models.clone(),
             address: field("ai.address", address, window, cx),
             key: cx.new(|cx| TextInput::new("ai.key", "", window, cx).masked()),
             model: field("ai.model", model, window, cx),
@@ -229,25 +235,23 @@ impl AiSettingsDialog {
         let mut models = self.models.clone();
         models.insert(provider_key(self.provider).into(), self.model.read(cx).text().trim().into());
         models.retain(|_, model| !model.is_empty());
-        let settings = AiSettings {
-            enabled: self.enabled,
-            offline: self.offline,
-            provider: self.provider,
-            address: self.address.read(cx).text().trim().into(),
-            models,
-        };
+        let mut settings = AiSettings { enabled: self.enabled, offline: self.offline, ..self.settings.clone() };
+        let address = self.address.read(cx).text().trim().into();
+        *settings.place_mut(self.purpose) = Place { provider: self.provider, address, models };
+        // The other dialog is where AI is turned on.
+        let used = self.enabled || self.purpose == Purpose::Embedding;
         let typed = match self.typed_key(cx) {
             Ok(typed) => typed,
             Err(e) => return self.fail(e, cx),
         };
         let address = self.parsed(cx).and_then(|address| {
-            address.check(self.enabled && self.offline, typed.is_some())?;
+            address.check(used && self.offline, typed.is_some())?;
             Ok(address)
         });
-        let problem = match (&address, settings.service()) {
-            (Err(e), _) if self.enabled || typed.is_some() => Some(e.clone()),
-            (_, Err(e)) if self.enabled => Some(e),
-            _ if self.enabled && self.provider != Provider::Compatible && typed.is_none() && self.stored == Some(None) => {
+        let problem = match (&address, settings.service(self.purpose)) {
+            (Err(e), _) if used || typed.is_some() => Some(e.clone()),
+            (_, Err(e)) if used => Some(e),
+            _ if used && self.provider != Provider::Compatible && typed.is_none() && self.stored == Some(None) => {
                 Some(Error::NoKey)
             }
             _ => None,
@@ -267,6 +271,7 @@ impl AiSettingsDialog {
             app.update(cx, |app, cx| {
                 let on = settings.enabled;
                 app.ai = settings;
+                cx.notify();
                 let text = match kept {
                     Some(Stored::Session) => pick(
                         "API 키는 앱을 닫을 때까지만 유지됩니다 (시스템 저장소 사용 불가).",
@@ -309,11 +314,22 @@ impl EventEmitter<DismissEvent> for AiSettingsDialog {}
 
 impl Modal for AiSettingsDialog {
     fn frame(&self, _: &App) -> Frame {
-        Frame::new(pick("AI 연결 설정", "AI connection settings")).width(600.)
+        let title = match self.purpose {
+            Purpose::Chat => pick("AI 연결 설정", "AI connection settings"),
+            Purpose::Embedding => pick("뜻으로 찾기 연결 설정", "Connection for finding by meaning"),
+        };
+        Frame::new(title).width(600.)
+    }
+
+    fn initial_focus(&self, _: &App) -> Option<FocusHandle> {
+        let chosen = self.purpose.providers().iter().position(|p| *p == self.provider).unwrap_or_default();
+        let first = if self.purpose == Purpose::Chat { ENABLED } else { PROVIDER + chosen };
+        Some(self.focus[first].clone())
     }
 
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
-        let mut stops: Vec<_> = self.focus[..DELETE].to_vec();
+        let first = if self.purpose == Purpose::Chat { ENABLED } else { PROVIDER };
+        let mut stops: Vec<_> = self.focus[first..PROVIDER + self.purpose.providers().len()].to_vec();
         if self.provider == Provider::Compatible {
             stops.push(self.address.read(cx).focus.clone());
         }
@@ -348,7 +364,7 @@ impl Modal for AiSettingsDialog {
             this.offline = !this.offline;
             cx.notify();
         });
-        let providers = Provider::ALL.into_iter().enumerate().map(|(i, provider)| {
+        let providers = self.purpose.providers().iter().copied().enumerate().map(|(i, provider)| {
             let on = self.provider == provider;
             let kind = if on { Kind::Primary } else { Kind::Normal };
             let choose = cx.listener(move |this, _: &Press, _, cx| this.choose(provider, cx));
@@ -402,14 +418,18 @@ impl Modal for AiSettingsDialog {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(checkbox("enabled", pick("AI 기능 사용", "Use AI"), self.enabled, &self.focus[ENABLED], enabled))
-            .child(checkbox(
-                "offline",
-                pick("오프라인 모드: 이 컴퓨터의 서버에만 연결", "Offline mode: connect only to servers on this computer"),
-                self.offline,
-                &self.focus[OFFLINE],
-                offline,
-            ))
+            .when(self.purpose == Purpose::Chat, |el| {
+                let label = pick("오프라인 모드: 이 컴퓨터의 서버에만 연결", "Offline mode: connect only to servers on this computer");
+                el.child(checkbox("enabled", pick("AI 기능 사용", "Use AI"), self.enabled, &self.focus[ENABLED], enabled))
+                    .child(checkbox("offline", label, self.offline, &self.focus[OFFLINE], offline))
+            })
+            .when(self.purpose == Purpose::Embedding, |el| {
+                let text = pick(
+                    "문서와 질문을 숫자로 바꾸는 임베딩 모델을 고릅니다. 모델을 바꾸면 문서를 다시 보내야 합니다.",
+                    "Choose an embedding model, which turns documents and questions into numbers. Another model needs all documents again.",
+                );
+                el.child(div().text_color(c.dim).child(text))
+            })
             .child(row(pick("제공자", "Provider").into(), providers))
             .child(row(t("ai.address"), address))
             .child(small(reach))

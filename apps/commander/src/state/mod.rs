@@ -5,6 +5,7 @@ pub mod file_preview;
 pub mod layout;
 pub mod preview;
 pub mod queue;
+pub mod reader;
 pub mod saved;
 pub mod tab;
 pub mod tree;

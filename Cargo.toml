@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/ai", "apps/desktop/src-tauri", "apps/commander"]
+members = ["crates/core", "crates/ai", "crates/index", "apps/desktop/src-tauri", "apps/commander"]
 
 [profile.release]
 codegen-units = 1

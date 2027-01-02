@@ -43,7 +43,7 @@ pub struct Reply {
 
 /// Applies the same rules to every provider: see [`Address::check`]. Besides that no redirects,
 /// because they could take the key or the contents somewhere else.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Client {
     /// Only servers on this computer.
     pub offline: bool,
@@ -88,34 +88,8 @@ impl Client {
         if service.model.trim().is_empty() {
             return Err(Error::NoModel);
         }
-        let body = service.body(request).to_string();
-        let agent = agent(&service.address, Duration::from_secs(600));
-        let mut waits = WAITS.into_iter();
-        let response = loop {
-            if cancel.requested() {
-                return Err(Error::Cancelled);
-            }
-            let mut call = agent
-                .post(service.send_url())
-                .header("content-type", "application/json")
-                .header("accept", "text/event-stream");
-            for (name, value) in service.headers(key.map(Secret::expose)) {
-                call = call.header(name, value);
-            }
-            let response = call.send(&body).map_err(transport_error)?;
-            if response.status() == 200 {
-                break response;
-            }
-            let wait = retry_after(&response);
-            let (status, text) = read_all(response)?;
-            let error = hide(status_error(status, &text), key);
-            // Nothing was answered yet, so asking again is safe.
-            let again = matches!(error, Error::RateLimited | Error::Unavailable(_));
-            match waits.next().map(|usual| wait.unwrap_or(usual)) {
-                Some(wait) if again && wait <= LONGEST_WAIT => sleep(wait, cancel)?,
-                _ => return Err(error),
-            }
-        };
+        let (url, body) = (service.send_url(), service.body(request));
+        let response = self.request(service, key, &url, &body, "text/event-stream", cancel)?;
         let mut collected = Collected::default();
         let mut lines = BufReader::new(response.into_body().into_reader().take(MAX_REPLY));
         let mut line = String::new();
@@ -151,6 +125,64 @@ impl Client {
             text,
             usage: collected.usage,
         })
+    }
+
+    /// Posts `body` and returns the whole answer.
+    pub(crate) fn post(
+        &self,
+        service: &Service,
+        key: Option<&Secret>,
+        url: &str,
+        body: &Value,
+        cancel: &Cancel,
+    ) -> Result<String, Error> {
+        self.check(service, key)?;
+        if service.model.trim().is_empty() {
+            return Err(Error::NoModel);
+        }
+        let response = self.request(service, key, url, body, "application/json", cancel)?;
+        let (_, text) = read_all(response)?;
+        Ok(text)
+    }
+
+    /// Until the server accepts it, or refuses for good.
+    fn request(
+        &self,
+        service: &Service,
+        key: Option<&Secret>,
+        url: &str,
+        body: &Value,
+        accept: &str,
+        cancel: &Cancel,
+    ) -> Result<Response<Body>, Error> {
+        let body = body.to_string();
+        let agent = agent(&service.address, Duration::from_secs(600));
+        let mut waits = WAITS.into_iter();
+        loop {
+            if cancel.requested() {
+                return Err(Error::Cancelled);
+            }
+            let mut call = agent
+                .post(url)
+                .header("content-type", "application/json")
+                .header("accept", accept);
+            for (name, value) in service.headers(key.map(Secret::expose)) {
+                call = call.header(name, value);
+            }
+            let response = call.send(&body).map_err(transport_error)?;
+            if response.status() == 200 {
+                return Ok(response);
+            }
+            let wait = retry_after(&response);
+            let (status, text) = read_all(response)?;
+            let error = hide(status_error(status, &text), key);
+            // Nothing was answered yet, so asking again is safe.
+            let again = matches!(error, Error::RateLimited | Error::Unavailable(_));
+            match waits.next().map(|usual| wait.unwrap_or(usual)) {
+                Some(wait) if again && wait <= LONGEST_WAIT => sleep(wait, cancel)?,
+                _ => return Err(error),
+            }
+        }
     }
 
     fn check(&self, service: &Service, key: Option<&Secret>) -> Result<(), Error> {
