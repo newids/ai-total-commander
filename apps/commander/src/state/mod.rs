@@ -11,3 +11,4 @@ pub mod rules;
 pub mod saved;
 pub mod tab;
 pub mod tree;
+pub mod wincmd;

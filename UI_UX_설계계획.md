@@ -414,7 +414,7 @@ focus_area: FocusArea,    // Files | Tree | Preview
 
 ## 부록 B. 제안 단축키
 
-기존과 무충돌을 확인했다. `commands.rs`의 `ids_and_keys_are_unique` 테스트가 충돌을 자동 검증한다. 기획서대로 단축키는 사용자 지정 가능하므로 아래는 기본값 제안이다.
+기존과 무충돌을 확인했다. `commands.rs`의 `ids_and_keys_are_unique` 테스트가 충돌을 자동 검증한다. 기획서대로 단축키는 사용자 지정 가능하므로 아래는 기본값 제안이다. 지금은 `wincmd.ini`에서 가져오는 방법으로만 바꿀 수 있고, 하단 기능키 줄과 안내 문구는 바뀐 키를 표시한다.
 
 | 키 | 명령 | 비고 |
 |---|---|---|
@@ -427,4 +427,5 @@ focus_area: FocusArea,    // Files | Tree | Preview
 | Ctrl+F6 / Ctrl+Shift+F6 | 다음 / 이전 페인으로 | |
 | Ctrl+Shift+← / Ctrl+Shift+→ | 포커스가 있는 페인의 폭 조절 | 트리·프리뷰·속성에서 |
 | Ctrl+Shift+F | 즐겨찾기에 현재 폴더 추가 | |
+| Ctrl+D | 즐겨찾기 열기 | Total Commander와 같은 키 |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4 | 파일 목록 보기: 아이콘/목록/계층/갤러리 | 활성 패널에 적용 |

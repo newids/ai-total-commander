@@ -69,6 +69,16 @@ opened by hand although they would fold; `measure_panes` drops a mark once it ma
 - The engine keeps the two together. A trash operation whose replacement has a conflict does not run
   (`not_replaced`), an item whose replacement fails is restored, and the preview excludes both or none.
 
+## Keys of the person
+
+- `commands::custom_keys` maps chords to command ids and goes before the keys in the registry. It is
+  saved as `keys` in `ui.json`. Ask `Command::chords` or `shortcut` for the keys to show, never
+  `Command::keys`. Texts name a key as `{command.id}` and go through `commands::with_keys`.
+- `state/wincmd.rs` reads wincmd.ini: the sections, other files they are kept in, the names of keys and
+  commands, and the directory menu. It is pure apart from reading and has the tests.
+  `features/wincmd.rs` is the dialog. The names of commands were checked against published copies of
+  TOTALCMD.INC; those without an exact counterpart are left out.
+
 ## Colour themes
 
 A theme is a VS Code colour theme file. `theme/load.rs` maps its keys to the twenty colours of

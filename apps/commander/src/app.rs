@@ -219,6 +219,7 @@ impl Commander {
             next_tab,
             _subscriptions: subscriptions,
         };
+        commands::set_custom_keys(this.saved.keys.clone());
         this.apply_theme(cx);
         if this.layout.linked {
             this.park();
@@ -261,6 +262,7 @@ impl Commander {
             panes: vec![pane(&self.panes[0]), pane(self.panels.parked.as_ref().unwrap_or(&self.panes[1]))],
             window: self.window_size,
             layout: self.layout.clone(),
+            keys: commands::custom_keys(),
         }
     }
 
@@ -797,6 +799,12 @@ impl Commander {
         }
         // Other fields keep their own editing keys, Delete included.
         if !in_list && (typing || self.preview.is_some()) && (command.list || chord == "Delete") {
+            return;
+        }
+        // A key the person has chosen must not take away copying and pasting in a text field.
+        let edits = ["A", "C", "V", "X", "Left", "Right", "Home", "End", "Backspace", "Delete"];
+        let edits = chord.strip_prefix("Ctrl+").is_some_and(|key| edits.contains(&key));
+        if !in_list && typing && edits {
             return;
         }
         // While filtering, Space and Backspace edit the filter.

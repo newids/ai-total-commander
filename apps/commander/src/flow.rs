@@ -7,6 +7,7 @@ use futures::channel::oneshot;
 use gpui::{AppContext, Context, Task, Window};
 
 use crate::app::{Commander, Continuation, Side, journal_error};
+use crate::commands::with_keys;
 use crate::dialogs::ask::AskDialog;
 use crate::dialogs::confirm::ConfirmDialog;
 use crate::dialogs::prompt::PromptDialog;
@@ -365,8 +366,9 @@ impl Commander {
         let inside = self.tab().archive().is_some();
         let into = self.has_target() && self.panes[self.other()].tab().archive().is_some();
         if into && !inside {
-            let text = "압축 파일 안으로는 복사하거나 이동할 수 없습니다. 새 압축 파일은 Alt+F5로 만듭니다.";
-            return self.say(pick(text, "Nothing can be copied or moved into an archive. Alt+F5 makes a new one."), false, cx);
+            let text = "압축 파일 안으로는 복사하거나 이동할 수 없습니다. 새 압축 파일은 {archive.pack}로 만듭니다.";
+            let en = "Nothing can be copied or moved into an archive. {archive.pack} makes a new one.";
+            return self.say(with_keys(pick(text, en)), false, cx);
         }
         if !items.is_empty() && (!self.has_target() || into) {
             return self.transfer_to(kind, items, window, cx);

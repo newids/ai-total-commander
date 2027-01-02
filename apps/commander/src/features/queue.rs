@@ -269,7 +269,8 @@ impl Commander {
         self.start_jobs(window, cx);
         // Not hidden behind a message of something before.
         if self.queue.counts().1 > 0 {
-            self.say(pick("대기열에 넣었습니다 (Ctrl+J로 확인).", "Added to the queue (Ctrl+J shows it)."), false, cx);
+            let text = pick("대기열에 넣었습니다 ({queue.show}로 확인).", "Added to the queue ({queue.show} shows it).");
+            self.say(crate::commands::with_keys(text), false, cx);
         }
         cx.notify();
     }
@@ -525,7 +526,7 @@ fn outcome(result: &BatchResult, undo: bool) -> String {
         text = format!("{}: {text}", t("undo.done"));
     }
     if result.undoable {
-        text += &format!(" ({})", t("result.undoHint"));
+        text += &format!(" ({})", crate::commands::with_keys(&t("result.undoHint")));
     } else if !undo {
         text += &format!(" ({})", t("msg.notUndoable"));
     }

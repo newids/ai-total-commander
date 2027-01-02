@@ -9,7 +9,7 @@ use cmdr_core::{Entry, OpKind, list_dir, roots};
 use gpui::{Context, FocusHandle, KeyDownEvent, Pixels, ScrollHandle, Task, Window, point, prelude::*, px};
 
 use crate::app::{Commander, Side};
-use crate::commands::{Command, by_id};
+use crate::commands::{Command, by_id, with_keys};
 use crate::features::viewer;
 use crate::i18n::{pick, t};
 use crate::keymap::chord_of;
@@ -58,6 +58,7 @@ pub const COMMANDS: &[Command] = &[
     Command::new("layout.clearRecent", ("최근 파일과 최근 폴더 기록 지우기", "Clear recent files and folders"), &[], |app, _, cx| {
         app.clear_recent(cx);
     }),
+    Command::new("layout.favorites", ("즐겨찾기 열기", "Open favorites"), &["Ctrl+D"], |app, w, cx| app.pick_folder(true, w, cx)),
     Command::new("layout.favorite", ("현재 폴더를 즐겨찾기에 추가/제거", "Add or remove favorite"), &["Ctrl+Shift+F"], |app, _, cx| {
         app.toggle_favorite(cx);
     }),
@@ -368,7 +369,8 @@ impl Commander {
         if self.panels.shown.lists[self.other()] {
             return self.activate(self.other(), window, cx);
         }
-        self.say(pick("파일목록2가 숨겨져 있습니다 (Ctrl+Shift+D로 표시).", "The second list is hidden (Ctrl+Shift+D shows it)."), false, cx);
+        let text = pick("파일목록2가 숨겨져 있습니다 ({layout.list2}로 표시).", "The second list is hidden ({layout.list2} shows it).");
+        self.say(with_keys(text), false, cx);
     }
 
     fn view_as(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
@@ -417,6 +419,7 @@ impl Commander {
         let list = &mut self.layout.favorites;
         let text = if let Some(at) = list.iter().position(|p| *p == path) {
             list.remove(at);
+            self.layout.favorite_names.remove(&path);
             pick("즐겨찾기에서 제거했습니다.", "Removed from favorites.")
         } else {
             list.push(path);
@@ -433,20 +436,21 @@ impl Commander {
         };
         if paths.is_empty() {
             let none = if favorites {
-                pick("즐겨찾기가 없습니다. Ctrl+Shift+F로 현재 폴더를 추가합니다.", "No favorites. Ctrl+Shift+F adds this folder.")
+                pick("즐겨찾기가 없습니다. {layout.favorite}로 현재 폴더를 추가합니다.", "No favorites. {layout.favorite} adds this folder.")
             } else {
                 pick("최근 위치가 없습니다.", "No recent folders.")
             };
-            return self.say(none, false, cx);
+            return self.say(with_keys(none), false, cx);
         }
+        let names = self.layout.favorite_names.clone();
         self.open_modal(window, cx, |window, cx| {
             let search = move |query: &str| {
-                let item = |p: &String| PickItem {
-                    id: p.clone(),
-                    label: basename(p).to_string().into(),
-                    hint: p.clone().into(),
+                let name = |p: &String| names.get(p).filter(|_| favorites).cloned().unwrap_or_else(|| basename(p).into());
+                let item = |p: &String| PickItem { id: p.clone(), label: name(p).into(), hint: p.clone().into() };
+                let hit = |p: &&String| {
+                    query.is_empty() || [&name(p), *p].iter().any(|text| crate::matching::fuzzy(query, text).is_some())
                 };
-                paths.iter().filter(|p| crate::matching::fuzzy(query, p).is_some() || query.is_empty()).map(item).collect()
+                paths.iter().filter(hit).map(item).collect()
             };
             let go = |path: &str, app: &mut Commander, _: &mut Window, cx: &mut Context<Commander>| {
                 app.load(app.active, path.into(), None, cx).detach();
@@ -820,6 +824,11 @@ impl Commander {
 
     pub fn subject(&self) -> &Subject {
         &self.panels.subject
+    }
+
+    /// The name a favorite has, or the one of the file or folder.
+    pub fn favorite_name<'a>(&'a self, path: &'a str) -> &'a str {
+        self.layout.favorite_names.get(path).map_or_else(|| basename(path), String::as_str)
     }
 
     /// Whether it is a folder, and the path.

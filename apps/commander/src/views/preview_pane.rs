@@ -13,7 +13,7 @@ use crate::app::Commander;
 use crate::format::{format_date, format_size, group};
 use crate::i18n::{pick, tf};
 use crate::icons::icon;
-use crate::paths::{basename, split_ext};
+use crate::paths::split_ext;
 use crate::state::file_preview::{Content, Subject};
 use crate::theme::theme;
 use crate::ui::list::{ROW, virtual_list};
@@ -294,7 +294,7 @@ impl Commander {
                 .when(focused && ix == self.panels.start_row, |el| el.bg(c.cursor))
                 .hover(|s| s.bg(c.cursor))
                 .child(icon(if *dir { "folder" } else { "file" }, 14., if *dir { c.accent } else { c.dim }))
-                .child(cut(basename(path).to_string()).flex_none().max_w(px(140.)))
+                .child(cut(self.favorite_name(path).to_string()).flex_none().max_w(px(140.)))
                 .child(cut(path.clone()).text_color(c.dim))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_start_row(ix, window, cx)))
         };
@@ -302,7 +302,7 @@ impl Commander {
         let all: Vec<_> = items.iter().enumerate().map(|(ix, item)| row(ix, item)).collect();
         let mut all = all.into_iter();
         let recent = !self.layout.recent_files.is_empty() || self.layout.recent.iter().any(|p| *p != self.tab().path);
-        let none = |text: &'static str| div().px(px(12.)).text_color(c.dim).child(text);
+        let none = |text: &str| div().px(px(12.)).text_color(c.dim).child(crate::commands::with_keys(text));
         div()
             .id("quick-start")
             .flex()
@@ -311,7 +311,7 @@ impl Commander {
             .min_h_0()
             .overflow_y_scroll()
             .child(title(pick("최근 파일", "Recent files")))
-            .when(files == 0, |el| el.child(none(pick("Enter나 F3으로 연 파일이 여기에 나옵니다.", "Files opened with Enter or F3 appear here."))))
+            .when(files == 0, |el| el.child(none(pick("파일을 열거나 보면 여기에 나옵니다.", "Files you open or view appear here."))))
             .children(all.by_ref().take(files).collect::<Vec<_>>())
             .child(title(pick("즐겨찾기와 최근 폴더", "Favorites and recent folders")))
             .when(files == items.len(), |el| el.child(none(pick("다른 폴더를 열면 여기에 나옵니다.", "Folders you open appear here."))))
@@ -326,12 +326,12 @@ impl Commander {
             })
             .child(title(pick("단축키", "Keys")))
             .child(none(pick(
-                "Ctrl+Shift+D 듀얼페인, Ctrl+B 사이드바, Ctrl+Shift+P 명령 찾기",
-                "Ctrl+Shift+D two lists, Ctrl+B sidebar, Ctrl+Shift+P commands",
+                "{layout.list2} 듀얼페인, {layout.nav} 사이드바, {app.palette} 명령 찾기",
+                "{layout.list2} two lists, {layout.nav} sidebar, {app.palette} commands",
             )))
             .child(none(pick(
-                "Ctrl+F6 다음 페인, 페인 안에서 Ctrl+Shift+←/→ 폭 조절",
-                "Ctrl+F6 next pane, Ctrl+Shift+Left/Right resizes the pane",
+                "{layout.nextPane} 다음 페인, 페인 안에서 Ctrl+Shift+←/→ 폭 조절",
+                "{layout.nextPane} next pane, Ctrl+Shift+Left/Right resizes the pane",
             )))
             .into_any_element()
     }

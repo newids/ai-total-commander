@@ -2,15 +2,15 @@
 use gpui::{Context, Window};
 
 use crate::app::Commander;
-use crate::commands::{Command, by_id};
-use crate::i18n::pick;
+use crate::commands::{self, Command, by_id};
+use crate::i18n::{Lang, lang, pick};
 use crate::matching::fuzzy;
 use crate::theme::Theme;
 use crate::ui::picker::{PickItem, Picker};
 
 pub const COMMANDS: &[Command] = &[Command::new("app.settings", ("설정", "Settings"), &["Ctrl+,"], open).safe()];
 
-const ITEMS: [&str; 13] = [
+const ITEMS: [&str; 15] = [
     "theme.pick",
     "view.themeSystem",
     "theme.folder",
@@ -24,6 +24,8 @@ const ITEMS: [&str; 13] = [
     "agents.record",
     "layout.linked",
     "layout.classic",
+    "app.importWincmd",
+    "app.resetKeys",
 ];
 
 fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
@@ -34,6 +36,11 @@ fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
         "ai.settings" => pick("꺼짐", "off").to_string(),
         "agents.connect" if app.agents.settings.enabled => pick("연결됨", "connected").to_string(),
         "agents.connect" => pick("연결 안 함", "off").to_string(),
+        "app.resetKeys" => match (commands::custom_keys().len(), lang()) {
+            (0, _) => pick("기본값 사용 중", "default").to_string(),
+            (n, Lang::Ko) => format!("바꾼 키 {n}개"),
+            (n, Lang::En) => format!("{n} changed"),
+        },
         "layout.linked" if app.layout.linked => pick("연결 목록", "linked").to_string(),
         "layout.linked" => pick("독립 목록", "independent").to_string(),
         _ => String::new(),

@@ -24,6 +24,8 @@ pub struct Saved {
     pub window: Option<(f32, f32)>,
     pub layout: Layout,
     pub ai: AiSettings,
+    /// Keys that differ from the built-in ones.
+    pub keys: crate::commands::CustomKeys,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]

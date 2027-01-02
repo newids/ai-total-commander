@@ -115,7 +115,7 @@ impl Commander {
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c.accent)
-                        .children(command.keys.first().map(|key| chord_label(key))),
+                        .children(command.chords().first().map(|key| chord_label(key))),
                 )
                 .child(command.label())
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

@@ -6,7 +6,7 @@ use cmdr_core::{Entry, OpKind, Operation, single_item};
 use gpui::{Context, Window, prelude::*};
 
 use crate::app::Commander;
-use crate::commands::Command;
+use crate::commands::{Command, with_keys};
 use crate::dialogs::prompt::PromptDialog;
 use crate::features::viewer;
 use crate::flow::{Submit, names};
@@ -34,15 +34,15 @@ pub const REFUSED: [&str; 8] = [
 ];
 
 const NESTED: (&str, &str) = (
-    "압축 파일 안에 있는 압축 파일은 F5로 꺼낸 뒤 열 수 있습니다.",
-    "Copy an archive inside an archive out with F5 to open it.",
+    "압축 파일 안에 있는 압축 파일은 {file.copy}로 꺼낸 뒤 열 수 있습니다.",
+    "Copy an archive inside an archive out with {file.copy} to open it.",
 );
 
 /// For files that are ZIP archives under another name, like .docx and .jar.
 fn open_as_archive(app: &mut Commander, _: &mut Window, cx: &mut Context<Commander>) {
     let Some(e) = app.tab().current().cloned() else { return };
     if app.tab().archive().is_some() && !e.is_dir {
-        return app.say(pick(NESTED.0, NESTED.1), false, cx);
+        return app.say(with_keys(pick(NESTED.0, NESTED.1)), false, cx);
     }
     app.load(app.active, e.path, None, cx).detach();
 }
@@ -91,8 +91,9 @@ fn pack_name(items: &[Entry], folder: &str, taken: &[Entry]) -> String {
 
 impl Commander {
     pub fn refuse_in_archive(&mut self, cx: &mut Context<Self>) {
-        let text = "압축 파일 안에서는 내용을 바꿀 수 없습니다. F5로 꺼낸 뒤 작업하세요.";
-        self.say(pick(text, "Nothing inside an archive can be changed. Copy it out with F5 first."), false, cx);
+        let text = "압축 파일 안에서는 내용을 바꿀 수 없습니다. {file.copy}로 꺼낸 뒤 작업하세요.";
+        let en = "Nothing inside an archive can be changed. Copy it out with {file.copy} first.";
+        self.say(with_keys(pick(text, en)), false, cx);
     }
 
     /// Opens a ZIP file, or a file inside one. False if `e` is neither.
@@ -104,7 +105,7 @@ impl Commander {
             return is_zip(e);
         }
         if is_zip(e) {
-            self.say(pick(NESTED.0, NESTED.1), false, cx);
+            self.say(with_keys(pick(NESTED.0, NESTED.1)), false, cx);
         } else {
             viewer::show(self, e.clone(), window, cx);
         }

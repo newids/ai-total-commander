@@ -1,7 +1,7 @@
 //! A dialog with a search field and a list to choose from (Picker.svelte).
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, KeyDownEvent,
-    MouseButton, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px,
+    MouseButton, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px, relative,
 };
 
 use super::input::{InputChanged, TextInput};
@@ -163,8 +163,15 @@ impl Modal for Picker {
                         el.border_color(gpui::transparent_black()).hover(|s| s.bg(c.raised))
                     }
                 })
-                .child(cut(item.label.clone()))
-                .child(div().flex_none().text_color(c.dim).child(item.hint.clone()))
+                .map(|el| {
+                    let (label, hint) = (cut(item.label.clone()), cut(item.hint.clone()).text_color(c.dim));
+                    // A path gives way to the name; a key or a state is always shown whole.
+                    if item.hint.chars().count() > 30 {
+                        el.child(label.flex_none().max_w(relative(0.6))).child(hint)
+                    } else {
+                        el.child(label).child(hint.flex_none())
+                    }
+                })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
         });
@@ -179,7 +186,7 @@ impl Modal for Picker {
                     .id("picker-list")
                     .flex()
                     .flex_col()
-                    .h(px(340.).min(window.viewport_size().height * 0.5))
+                    .h(px(410.).min(window.viewport_size().height * 0.6))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .when(rows.is_empty(), |el| {

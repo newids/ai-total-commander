@@ -1,4 +1,6 @@
 //! Which panes are shown and how wide they are (UI_UX_설계계획.md, chapters 3, 7 and 9).
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::app::Side;
@@ -58,6 +60,8 @@ pub struct Layout {
     pub props_width: f32,
     pub views: [ViewMode; 2],
     pub favorites: Vec<String>,
+    /// The names of those that have another one than their folder.
+    pub favorite_names: BTreeMap<String, String>,
     pub recent: Vec<String>,
     pub recent_files: Vec<String>,
 }
@@ -78,6 +82,7 @@ impl Default for Layout {
             props_width: 260.,
             views: [ViewMode::List; 2],
             favorites: Vec::new(),
+            favorite_names: BTreeMap::new(),
             recent: Vec::new(),
             recent_files: Vec::new(),
         }

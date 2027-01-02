@@ -995,6 +995,7 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "uuid",
+ "windows-registry",
  "windows-sys 0.61.2",
 ]
 

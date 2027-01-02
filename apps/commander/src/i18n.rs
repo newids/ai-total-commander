@@ -214,7 +214,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("result.stopped", "작업을 중단했습니다", "Stopped"),
     ("result.title", "작업 결과", "Result"),
     ("result.summary", "완료 {done}개, 건너뜀 {skipped}개, 실패 {failed}개", "{done} done, {skipped} skipped, {failed} failed"),
-    ("result.undoHint", "Ctrl+Z로 되돌리기", "Ctrl+Z to undo"),
+    ("result.undoHint", "{edit.undo}로 되돌리기", "{edit.undo} to undo"),
     ("result.done", "완료", "Done"),
     ("result.skipped", "건너뜀", "Skipped"),
     ("result.failed", "실패", "Failed"),
