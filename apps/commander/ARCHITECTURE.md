@@ -19,6 +19,20 @@ follows the Svelte app in `apps/desktop/src`.
 Settings (`ui.json`) and the journal are in `dev.commanderai.gpui` in the user's application data
 folder. `COMMANDER_DATA_DIR` overrides that for tests.
 
+## Planned: modular panes
+
+The next work replaces the fixed two panes by panes that can be shown and hidden. `UI_UX_설계계획.md`
+in the repository root is the design; sections 3.5 and 9.1 of `Commander-AI-최종기획서.md` list the
+open decisions and the order. None of it is built yet. What the present code assumes:
+
+- `other()` is `1 - active`, and `flow.rs::transfer` sends files there even if that pane were hidden.
+  With one visible list, F5 and F6 have to ask for the target folder first.
+- `submit` with `preview`, and `features/multi_rename.rs`, draw the plan in the other pane. That slot
+  has to open while a plan is shown.
+- `Commander::preview` and `state/preview.rs` are the plan preview. Call the file preview something
+  else, e.g. `file_preview`.
+- `resizing` holds only a column. Pane edges need their own case.
+
 ## Features
 
 A feature owns its file in `src/features/` and exports `COMMANDS`. The registry already includes
