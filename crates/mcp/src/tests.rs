@@ -220,6 +220,7 @@ fn hidden_and_protected_items_are_left_out() {
 fn paths_do_not_lead_out() {
     let f = Fixture::new();
     let outside = f.path("outside/x.txt").to_string_lossy().into_owned();
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut asked = vec![
         "../outside/x.txt".to_string(),
         "sub/../../outside/x.txt".into(),
@@ -278,6 +279,7 @@ fn a_plan_goes_to_the_app() {
 fn plans_cannot_leave_the_folder() {
     let f = Fixture::new();
     let outside = f.path("outside/x.txt").to_string_lossy().into_owned();
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut cases = vec![
         json!({ "action": "trash", "source": "../outside/x.txt" }),
         json!({ "action": "trash", "source": outside }),

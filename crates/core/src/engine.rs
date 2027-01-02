@@ -7,7 +7,7 @@ use crate::paths;
 use crate::policy::{self, Planned};
 use crate::trashbin::{OsTrash, TrashBin, TrashCache};
 use crate::types::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -305,6 +305,8 @@ impl Engine {
         let mut journal_error: Option<String> = None;
         // Many items may come from one archive; its table of contents is read once.
         let mut opened: Option<Archive> = None;
+        // What was trashed by this batch, and when.
+        let mut trashed: HashMap<PathBuf, (usize, Option<i64>)> = HashMap::new();
         for (i, (op, planned)) in plan.operations.iter().zip(&analysis.ops).enumerate() {
             let current = planned.source.as_ref().or(planned.target.as_ref());
             on_progress(Progress {
@@ -325,6 +327,39 @@ impl Engine {
                     self.run(op, planned, snapshot[i], cancel, &mut opened, &start)
                 }
             };
+            if let (OpKind::Trash, OpStatus::Done, Some(path)) =
+                (op.kind, outcome.status, &planned.source)
+            {
+                let at = outcome.inverse.as_ref().and_then(|i| i.trashed_at);
+                trashed.insert(paths::key(path), (i, at));
+            }
+            let replaced = (planned.target.as_ref())
+                .and_then(|path| Some((path, trashed.remove(&paths::key(path))?)));
+            if let Some((path, (earlier, at))) = replaced {
+                match (outcome.status, at) {
+                    // Taking back only the new item would leave nothing in its place.
+                    (OpStatus::Done, None) => outcome.inverse = None,
+                    (OpStatus::Done, _) => {}
+                    (_, Some(at)) if !fsops::occupied(path) => {
+                        // Nothing took its place, so it goes back.
+                        if self.trash.restore(path, at, &mut None).is_ok() {
+                            let message = format!("not_replaced: {}", path.display());
+                            let result: &mut OpResult = &mut results[earlier];
+                            result.status = OpStatus::Skipped;
+                            result.message = Some(message.clone());
+                            // If this fails, undo finds the item in its place and leaves it alone.
+                            let _ = self.journal.finish_op(
+                                &batch_id,
+                                earlier,
+                                OpStatus::Skipped,
+                                Some(&message),
+                                None,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if journal_error.is_none() {
                 let (status, message) = (outcome.status, outcome.message.as_deref());
                 match self.journal.finish_op(
@@ -559,6 +594,11 @@ impl Engine {
         let total = ops.len();
         let mut results = Vec::with_capacity(total);
         let mut cache: TrashCache = None;
+        let action = |op: &DoneOp| op.inverse.as_ref().map(|i| i.action);
+        let has = |wanted| ops.iter().any(|op| action(op) == Some(wanted));
+        if has(Action::TrashCopy) && has(Action::RestoreFromTrash) {
+            self.trash.note(&mut cache);
+        }
         for (i, op) in ops.iter().enumerate() {
             let current = op.target.as_ref().or(op.source.as_ref());
             on_progress(Progress {

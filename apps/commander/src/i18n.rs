@@ -1,5 +1,6 @@
 //! Every text the user sees, Korean and English. Taken from i18n.svelte.ts; command titles are in
 //! the command registry.
+use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cmdr_core::{CoreError, Issue};
@@ -92,11 +93,17 @@ pub fn core_error(e: &CoreError) -> String {
         CoreError::BadArchive(..) => ("지원하지 않는 방식의 압축 파일입니다", "This kind of archive is not supported"),
         CoreError::Encrypted(_) => ("암호가 걸린 압축 파일은 아직 열 수 없습니다", "Archives with a password cannot be opened yet"),
         CoreError::CloudOnly(_) => ("클라우드에만 있는 파일입니다. 먼저 내려받으세요", "The file is only in the cloud. Download it first"),
+        CoreError::SameFolder(_) => ("두 폴더가 같거나, 한 폴더가 다른 폴더 안에 있어 비교할 수 없습니다", "These are the same folder, or one is inside the other"),
+        CoreError::Io { source, .. } if matches!(source.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            ("폴더나 파일을 찾을 수 없습니다", "There is no such file or folder")
+        }
+        CoreError::Io { source, .. } if source.kind() == ErrorKind::PermissionDenied => ("접근 권한이 없습니다", "Access is denied"),
         CoreError::BadPattern(_) => ("정규식이 올바르지 않습니다", "The regular expression is not valid"),
         CoreError::NotAFile(_) => ("파일이 아니라서 내용을 볼 수 없습니다", "Not a file, so there is nothing to show"),
         other => return other.to_string(),
     };
     match e {
+        CoreError::Io { path, .. } => format!("{}: {path}", pick(ko, en)),
         CoreError::BadArchive(path, why) => format!("{}: {path} ({why})", pick(ko, en)),
         // The lines before the last one only point at the place.
         CoreError::BadPattern(why) => {
@@ -311,6 +318,9 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("ai.modelSearch", "모델 이름 검색", "Search models"),
     ("ai.logSearch", "기록 검색", "Search the log"),
     ("cmdline.unknown", "알 수 없는 명령: {q}", "Unknown command: {q}"),
+    ("compare.left", "왼쪽", "Left"),
+    ("compare.right", "오른쪽", "Right"),
+    ("compare.hint", "폴더 경로", "Path of a folder"),
     ("search.folder", "찾을 위치", "Search in"),
     ("search.name", "파일 이름", "File name"),
     ("search.nameHint", "이름의 일부 또는 *.docx;*.hwp", "Part of a name, or *.docx;*.txt"),
@@ -327,6 +337,7 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("msg.selected", "{n}개 선택", "{n} selected"),
     ("msg.notUndoable", "되돌릴 수 없음", "cannot be undone"),
     ("issue.target_exists", "같은 이름이 이미 있습니다", "An item with this name already exists"),
+    ("issue.not_replaced", "새 항목으로 바꾸지 못해 그대로 두었습니다", "Left as it was, because nothing could take its place"),
     ("issue.duplicate_target", "계획 안에서 이름이 겹칩니다", "Two items get the same name"),
     ("issue.source_missing", "원본이 없습니다", "The source no longer exists"),
     ("issue.invalid_name", "사용할 수 없는 이름입니다", "This name is not allowed"),

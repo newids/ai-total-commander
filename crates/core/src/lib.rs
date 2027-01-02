@@ -3,6 +3,7 @@
 mod archive;
 mod bytes;
 mod cancel;
+mod compare;
 mod decode;
 mod engine;
 mod error;
@@ -21,6 +22,7 @@ mod tests;
 
 pub use bytes::{FileBytes, TextPart};
 pub use cancel::Cancel;
+pub use compare::{Compared, Comparison, ItemKind, Likeness, Pair, Side, compare};
 pub use decode::text as decode_text;
 pub use engine::Engine;
 pub use error::CoreError;

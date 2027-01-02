@@ -332,6 +332,7 @@ pub fn analyze(plan: &Plan) -> Analysis {
 
     if violations.is_empty() {
         find_conflicts(plan, &mut ops);
+        keep_unreplaced(plan, &mut ops);
     }
     let reasons = risk_reasons(plan, &ops);
     let report = PlanReport {
@@ -552,6 +553,24 @@ fn find_conflicts(plan: &Plan, ops: &mut [Planned]) {
                 _ => Effect::NewDir,
             };
             overlay.add(i, target, effect);
+        }
+    }
+}
+
+/// An item that is trashed to make room stays if nothing can take its place.
+fn keep_unreplaced(plan: &Plan, ops: &mut [Planned]) {
+    // Whether one of the later operations puts something there.
+    let mut filled: HashMap<PathBuf, bool> = HashMap::new();
+    for (op, planned) in plan.operations.iter().zip(ops.iter_mut()).rev() {
+        if let Some(target) = &planned.target {
+            *filled.entry(key(target)).or_default() |= planned.conflict.is_none();
+        }
+        if let Some(source) = planned.source.as_ref().filter(|_| op.kind == OpKind::Trash)
+            && planned.conflict.is_none()
+            && filled.get(&key(source)) == Some(&false)
+        {
+            let message = source.display().to_string();
+            planned.conflict = Some(issue(Some(op), "not_replaced", message));
         }
     }
 }

@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod ai;
 pub mod archive;
+pub mod compare;
 pub mod conditions;
 pub mod history;
 pub mod layout;

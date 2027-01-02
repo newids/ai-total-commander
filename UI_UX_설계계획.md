@@ -393,6 +393,7 @@ focus_area: FocusArea,    // Files | Tree | Preview
 | Alt+F1 / Alt+F2 | 왼쪽/오른쪽 드라이브 선택 |
 | Alt+F5 / Alt+F9 | ZIP으로 압축하기 / 압축 풀기 |
 | Alt+F7 | 파일 찾기(이름, 내용) |
+| Shift+F2 | 폴더 비교와 동기화 |
 | Ctrl+PageDown | 압축 파일로 열기 |
 | Tab | 반대쪽 패널로 |
 | Ctrl+T / Ctrl+W / Ctrl+Tab | 새 탭 / 탭 닫기 / 다음 탭 |

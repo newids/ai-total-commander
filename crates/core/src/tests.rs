@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 mod archive;
+mod compare;
 mod queue;
 mod search;
 
@@ -16,6 +17,8 @@ struct FakeTrash {
     items: Mutex<Vec<(PathBuf, PathBuf)>>,
     restorable: bool,
     broken: bool,
+    /// How many there were at the last `note`.
+    noted: Mutex<Option<usize>>,
 }
 
 impl TrashBin for FakeTrash {
@@ -32,9 +35,13 @@ impl TrashBin for FakeTrash {
     fn can_restore(&self) -> bool {
         self.restorable
     }
+    fn note(&self, _: &mut TrashCache) {
+        *self.noted.lock().unwrap() = Some(self.items.lock().unwrap().len());
+    }
     fn restore(&self, path: &Path, _: i64, _: &mut TrashCache) -> Result<(), String> {
         let items = self.items.lock().unwrap();
-        let (_, stored) = items
+        let noted = self.noted.lock().unwrap().unwrap_or(items.len());
+        let (_, stored) = items[..noted]
             .iter()
             .rev()
             .find(|(p, _)| p == path)
@@ -70,6 +77,7 @@ impl Fixture {
             items: Mutex::default(),
             restorable,
             broken,
+            noted: Mutex::default(),
         };
         let engine = Engine::open_with(&dir.path().join("data"), Box::new(trash)).unwrap();
         Self { dir, engine }
@@ -555,6 +563,7 @@ fn move_across_volumes_copies_then_trashes() {
             items: Mutex::default(),
             restorable: true,
             broken,
+            noted: Mutex::default(),
         }
     };
     let (from, to) = (PathBuf::from(f.p("d")), PathBuf::from(f.p("moved")));
@@ -1163,6 +1172,7 @@ fn reopen(f: Fixture) -> Fixture {
         items: Mutex::default(),
         restorable: true,
         broken: false,
+        noted: Mutex::default(),
     };
     let engine = Engine::open_with(&dir.path().join("data"), Box::new(trash)).unwrap();
     Fixture { dir, engine }

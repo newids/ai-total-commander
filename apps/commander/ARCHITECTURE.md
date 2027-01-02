@@ -58,6 +58,17 @@ opened by hand although they would fold; `measure_panes` drops a mark once it ma
   every 100 ms. They are sorted at the end, unless the person has moved the cursor by then. The
   dialog stays in `Commander::search`, so its results are there when it is opened again.
 
+## Comparing folders
+
+- `cmdr_core::compare` walks two folders and returns pairs; it changes nothing. A folder on one side only
+  is one pair, a stopped comparison returns nothing, and a folder that cannot be read is `Unknown`
+  rather than empty.
+- `state/compare.rs` proposes an action for each pair and turns the chosen ones into operations: the
+  old item goes to the trash, then the new one is copied to its place. `features/compare.rs` is the
+  dialog and hands the plan to `submit`.
+- The engine keeps the two together. A trash operation whose replacement has a conflict does not run
+  (`not_replaced`), an item whose replacement fails is restored, and the preview excludes both or none.
+
 ## Colour themes
 
 A theme is a VS Code colour theme file. `theme/load.rs` maps its keys to the twenty colours of

@@ -27,6 +27,8 @@ pub enum CoreError {
     Encrypted(String),
     #[error("the search pattern is not valid: {0}")]
     BadPattern(String),
+    #[error("the two folders are the same, or one is inside the other: {0}")]
+    SameFolder(String),
     #[error("batch not found: {0}")]
     BatchNotFound(String),
     #[error("batch was already undone: {0}")]

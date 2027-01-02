@@ -40,25 +40,29 @@ fn kind_of(meta: &Metadata) -> Kind {
 }
 
 pub fn stat(path: &Path) -> io::Result<Stat> {
-    let meta = std::fs::symlink_metadata(path)?;
-    let kind = kind_of(&meta);
+    Ok(stat_of(&std::fs::symlink_metadata(path)?))
+}
+
+/// `meta` must not be that of the target of a link.
+pub fn stat_of(meta: &Metadata) -> Stat {
+    let kind = kind_of(meta);
     if kind != Kind::File {
-        return Ok(Stat {
+        return Stat {
             kind,
             size: 0,
             mtime_ns: None,
-        });
+        };
     }
     let mtime_ns = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .and_then(|d| i64::try_from(d.as_nanos()).ok());
-    Ok(Stat {
+    Stat {
         kind,
         size: meta.len(),
         mtime_ns,
-    })
+    }
 }
 
 impl From<SourceStat> for Stat {

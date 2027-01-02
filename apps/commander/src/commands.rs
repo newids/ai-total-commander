@@ -217,7 +217,7 @@ fn page(app: &mut Commander, direction: isize) {
 
 /// In the order the palette shows them.
 static ALL: LazyLock<Vec<&Command>> = LazyLock::new(|| {
-    use features::{agents, ai, archive, conditions, meaning, history, layout, multi_rename, palette, queue, rules, search, settings, themes, viewer};
+    use features::{agents, ai, archive, compare, conditions, meaning, history, layout, multi_rename, palette, queue, rules, search, settings, themes, viewer};
     let groups = [
         viewer::COMMANDS,
         TRANSFER,
@@ -225,6 +225,7 @@ static ALL: LazyLock<Vec<&Command>> = LazyLock::new(|| {
         EDIT,
         archive::COMMANDS,
         search::COMMANDS,
+        compare::COMMANDS,
         queue::COMMANDS,
         history::COMMANDS,
         ai::COMMANDS,

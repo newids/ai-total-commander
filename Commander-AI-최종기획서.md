@@ -580,6 +580,7 @@ Tauri를 쓸 경우 화면은 Svelte(자체 스토어)로 만든다. 번들이 �
 - 파일 접근은 `std::fs`, `walkdir`, 변경 감시는 `notify`(Windows ReadDirectoryChanges, macOS FSEvents, Linux inotify).
 - 구현 상태: ZIP 열기, 꺼내기, 압축하기가 들어갔다(`crates/core/src/archive.rs`). 암호 ZIP은 지원하지 않는다.
 - 압축은 ZIP 전용 라이브러리로 시작하고 P1에서 7z·TAR·RAR 읽기를 추가한다. RAR 해제 라이브러리는 라이선스와 과거 취약점 이력이 있으므로 권한이 제한된 별도 프로세스나 Wasm 플러그인에서 돌린다.
+- 구현 상태: 폴더 비교와 동기화가 들어갔다(`crates/core/src/compare.rs`). 크기와 수정한 날짜로 비교하고, 고르면 파일 내용까지 비교한다. 바꿀 파일은 휴지통으로 옮긴 뒤 복사하며, 복사하지 못하면 제자리로 되돌린다(휴지통 복원을 지원하는 Windows와 Linux). 압축 파일 안과 원격 폴더는 아직 비교하지 않는다.
 - SFTP는 `russh` 계열. FTP/FTPS는 P2에서 별도 라이브러리로 구현한다.
 - 무거운 작업(첫 색인, 본문 추출)은 수명이 짧은 작업 프로세스에서 돌리고 끝나면 종료해 상주 메모리를 낮춘다(B안).
 

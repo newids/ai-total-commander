@@ -70,6 +70,8 @@ pub struct Commander {
     pub queue: crate::features::queue::Queue,
     /// The search dialog, which keeps its results until the next search.
     pub search: Option<Entity<crate::features::search::SearchDialog>>,
+    /// The folder comparison, which keeps its results until they are used.
+    pub compare: Option<Entity<crate::features::compare::CompareDialog>>,
     /// Finding documents by meaning.
     pub meaning: crate::features::meaning::Meaning,
     /// AI agents of other programs, and the plans they submit.
@@ -200,6 +202,7 @@ impl Commander {
             renaming: None,
             queue: crate::features::queue::Queue::new(cx),
             search: None,
+            compare: None,
             meaning: Default::default(),
             agents: crate::features::agents::Agents::new(&data_dir, saved.ai.offline, cx),
             last_plan: None,
