@@ -267,6 +267,8 @@ impl Commander {
             some("plan.mkdir", s.mkdir),
             some("plan.move", s.moved),
             some("plan.copy", s.copy),
+            some("plan.extract", s.extract),
+            some("plan.pack", s.pack),
             some("plan.rename", s.rename),
             some("plan.trash", s.trash).or_else(|| Some(t("plan.noTrash"))),
             some("plan.conflicts", s.conflicts).or_else(|| Some(t("plan.noConflicts"))),

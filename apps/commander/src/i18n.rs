@@ -2,7 +2,7 @@
 //! the command registry.
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cmdr_core::Issue;
+use cmdr_core::{CoreError, Issue};
 use serde::{Deserialize, Serialize};
 
 use crate::format::group;
@@ -85,6 +85,31 @@ pub fn issue_text(issue: &Issue) -> String {
     lookup(&format!("issue.{}", issue.code)).map_or_else(|| issue.message.clone(), Into::into)
 }
 
+/// Why something could not be read.
+pub fn core_error(e: &CoreError) -> String {
+    let (ko, en) = match e {
+        CoreError::NotAnArchive(_) => ("ZIP 파일이 아니거나 파일이 손상되었습니다", "Not a ZIP file, or the file is damaged"),
+        CoreError::BadArchive(..) => ("지원하지 않는 방식의 압축 파일입니다", "This kind of archive is not supported"),
+        CoreError::Encrypted(_) => ("암호가 걸린 압축 파일은 아직 열 수 없습니다", "Archives with a password cannot be opened yet"),
+        CoreError::CloudOnly(_) => ("클라우드에만 있는 파일입니다. 먼저 내려받으세요", "The file is only in the cloud. Download it first"),
+        CoreError::BadPattern(_) => ("정규식이 올바르지 않습니다", "The regular expression is not valid"),
+        CoreError::NotAFile(_) => ("파일이 아니라서 내용을 볼 수 없습니다", "Not a file, so there is nothing to show"),
+        other => return other.to_string(),
+    };
+    match e {
+        CoreError::BadArchive(path, why) => format!("{}: {path} ({why})", pick(ko, en)),
+        // The lines before the last one only point at the place.
+        CoreError::BadPattern(why) => {
+            let why = why.lines().last().unwrap_or_default().trim_start_matches("error: ");
+            format!("{} ({why})", pick(ko, en))
+        }
+        other => match other.to_string().split_once(": ") {
+            Some((_, path)) => format!("{}: {path}", pick(ko, en)),
+            None => pick(ko, en).to_string(),
+        },
+    }
+}
+
 /// Operation results carry "code: detail" in one string.
 pub fn result_text(message: Option<&str>) -> String {
     let message = message.unwrap_or_default();
@@ -130,6 +155,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("kind.copy", "복사", "Copy"),
     ("kind.move", "이동", "Move"),
     ("kind.rename", "이름 변경", "Rename"),
+    ("kind.extract", "압축 풀기", "Extract"),
+    ("kind.pack", "압축하기", "Pack"),
     ("kind.trash", "휴지통으로 이동", "Move to trash"),
     ("mark.mkdir", "새 폴더", "New"),
     ("mark.copy", "복사", "Copied"),
@@ -241,6 +268,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("plan.mkdir", "폴더 {n}개 생성", "create {n} folder(s)"),
     ("plan.copy", "항목 {n}개 복사", "copy {n} item(s)"),
     ("plan.move", "항목 {n}개 이동", "move {n} item(s)"),
+    ("plan.extract", "항목 {n}개 압축 풀기", "extract {n} item(s)"),
+    ("plan.pack", "압축 파일 {n}개 만들기", "make {n} archive(s)"),
     ("plan.rename", "이름 {n}개 변경", "rename {n} item(s)"),
     ("plan.trash", "{n}개 휴지통으로 이동", "trash {n} item(s)"),
     ("plan.noTrash", "삭제 없음", "nothing deleted"),
@@ -271,6 +300,13 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("ai.modelSearch", "모델 이름 검색", "Search models"),
     ("ai.logSearch", "기록 검색", "Search the log"),
     ("cmdline.unknown", "알 수 없는 명령: {q}", "Unknown command: {q}"),
+    ("search.folder", "찾을 위치", "Search in"),
+    ("search.name", "파일 이름", "File name"),
+    ("search.nameHint", "이름의 일부 또는 *.docx;*.hwp", "Part of a name, or *.docx;*.txt"),
+    ("search.text", "파일 내용", "Text in files"),
+    ("search.textHint", "비워 두면 이름만 찾습니다", "Leave empty to search names only"),
+    ("extract.target", "압축을 풀 폴더", "Extract to"),
+    ("pack.name", "압축 파일 이름 또는 경로", "Name or path of the archive"),
     ("msg.nothing", "대상 항목이 없습니다", "No item to work on"),
     ("msg.oneFolder", "한 폴더의 항목에만 쓸 수 있습니다", "Only works on items of one folder"),
     ("transfer.target", "대상 폴더", "Target folder"),
@@ -296,6 +332,8 @@ const TEXTS: &[(&str, &str, &str)] = &[
     ("issue.incomplete", "복사가 끝나지 않았습니다", "The copy is incomplete"),
     ("issue.not_restorable", "휴지통에서 복원할 수 없습니다", "It cannot be restored from the trash"),
     ("issue.link_not_copied", "링크를 복사하지 못했습니다", "The link was not copied"),
+    ("issue.left_out", "제외한 항목이 있습니다 (링크, 이름을 쓸 수 없는 항목)", "Some items were left out (links, names that are not allowed)"),
+    ("issue.invalid_archive_op", "압축 파일로는 할 수 없는 작업입니다", "This cannot be done with an archive"),
     ("issue.unreachable", "경로에 접근할 수 없습니다", "The path cannot be reached"),
     ("issue.journal_unavailable", "작업 기록을 쓸 수 없습니다", "The journal cannot be written"),
     ("demo.command", "이 폴더의 파일을 확장자별로 정리해 줘", "Group the files in this folder by extension"),

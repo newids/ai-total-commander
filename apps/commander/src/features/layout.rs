@@ -462,10 +462,16 @@ impl Commander {
     }
 
     /// Goes to the folder of a file, with the cursor on the file.
-    fn go_to_file(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub fn go_to_file(&mut self, path: &str, cx: &mut Context<Self>) {
         if let Some(dir) = dirname(path) {
             self.load(self.active, dir.into(), Some(basename(path).into()), cx).detach();
         }
+    }
+
+    /// The folder the active list is in; for an archive, the one that holds the file.
+    pub fn tree_folder(&self) -> String {
+        let tab = self.tab();
+        tab.archive().and_then(dirname).unwrap_or(&tab.path).to_string()
     }
 
     // ---- following the cursor ----
@@ -481,7 +487,9 @@ impl Commander {
             let first = self.panels.seen_path.is_empty();
             self.panels.seen_path.clone_from(&path);
             remember(&mut self.layout.recent, &path);
-            for folder in self.panels.tree.reveal(&path) {
+            // The tree has real folders only.
+            let folder = self.tree_folder();
+            for folder in self.panels.tree.reveal(&folder) {
                 self.read_tree(folder, cx);
             }
             if first && path == self.home && self.panels.tree.set_open(&path, true) {
@@ -529,10 +537,11 @@ impl Commander {
                 this.panels.tabs[0] = PreviewTab::new(Some(entry), loaded.content);
                 this.panels.read_only = loaded.read_only;
                 this.panels.link_target = loaded.target;
+                this.panels.tabs[0].size = loaded.size;
                 this.panels.size = Some(StopOnDrop(stop.clone()));
                 cx.notify();
             });
-            if shown.is_err() || !is_dir {
+            if shown.is_err() || !is_dir || loaded.size.is_some() {
                 return;
             }
             let size = cx.background_spawn(async move { measure(Path::new(&path), &stop) }).await;
@@ -897,10 +906,16 @@ impl Commander {
     pub fn transfer_to(&mut self, kind: OpKind, items: Vec<Entry>, window: &mut Window, cx: &mut Context<Self>) {
         let linked = self.is_linked(self.other());
         let other = self.panels.parked.as_ref().filter(|_| linked).unwrap_or(&self.panes[self.other()]);
-        let start = other.tab().path.clone();
-        let (base, home) = (self.tab().path.clone(), self.home.clone());
+        let inside = self.tab().archive().is_some();
+        let start = match other.tab().archive() {
+            Some(archive) => dirname(archive).unwrap_or_default().to_string(),
+            None => other.tab().path.clone(),
+        };
+        let (base, home) = (self.tree_folder(), self.home.clone());
         let n = items.len();
-        let (title, ok) = if kind == OpKind::Copy {
+        let (title, ok) = if inside {
+            (pick("압축을 풀 폴더", "Extract to"), pick("압축 풀기", "Extract"))
+        } else if kind == OpKind::Copy {
             (pick("복사할 폴더", "Copy to"), pick("복사", "Copy"))
         } else {
             (pick("이동할 폴더", "Move to"), pick("이동", "Move"))

@@ -232,6 +232,23 @@ impl Commander {
                         .on_click(cx.listener(move |this, _, window, cx| this.edit_path(side, window, cx))),
                 ),
             })
+            .when(self.panes[side].tab().archive().is_some(), |el| {
+                el.child(
+                    div()
+                        .id("archive")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(4.))
+                        .px(px(6.))
+                        .border_1()
+                        .border_color(c.accent)
+                        .rounded(px(4.))
+                        .text_color(c.accent)
+                        .child(icon("archive", 13., c.accent))
+                        .child(pick("압축 파일, 읽기 전용", "Archive, read-only")),
+                )
+            })
             .child(
                 icon_button("view", 14.)
                     .id("view")

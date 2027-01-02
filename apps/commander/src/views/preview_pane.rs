@@ -147,8 +147,19 @@ impl Commander {
                 .p(px(8.))
                 .child(img(path.clone()).size_full().object_fit(ObjectFit::ScaleDown))
                 .into_any_element(),
+            Content::Picture(picture) => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .p(px(8.))
+                .child(img(picture.clone()).size_full().object_fit(ObjectFit::ScaleDown))
+                .into_any_element(),
             Content::Folder(dirs, files, names) => {
+                let packed = tab.entry.as_ref().is_some_and(|e| !e.is_dir);
                 let size = match tab.size {
+                    Some(size) if packed => {
+                        pick(&format!("압축을 풀면 {}", format_size(size)), &format!("{} when extracted", format_size(size))).to_string()
+                    }
                     Some(size) => format_size(size),
                     None => pick("크기 계산 중…", "measuring…").into(),
                 };

@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::commands::{self, by_chord};
 use crate::features::layout::Panels;
-use crate::i18n::{self, Lang, pick, t, tf};
+use crate::i18n::{self, Lang, core_error, pick, t, tf};
 use crate::keymap::chord_of;
 use crate::matching::fuzzy;
 use crate::paths::{basename, dirname, resolve_path, split_ext};
@@ -66,6 +66,8 @@ pub struct Commander {
     pub cmdline: Entity<TextInput>,
     pub path_edit: Option<Editing>,
     pub renaming: Option<(Entry, Editing)>,
+    /// The search dialog, which keeps its results until the next search.
+    pub search: Option<Entity<crate::features::search::SearchDialog>>,
     /// The rows of the plan preview, then the buttons below them.
     pub plan_focus: [FocusHandle; 5],
     /// The column being resized, and its width plus the mouse position when that began.
@@ -183,6 +185,7 @@ impl Commander {
             cmdline: cx.new(|cx| TextInput::new("cmdline.label", "cmdline.placeholder", window, cx)),
             path_edit: None,
             renaming: None,
+            search: None,
             plan_focus: std::array::from_fn(|_| cx.focus_handle()),
             resizing: None,
             anchor: 0,
@@ -370,7 +373,7 @@ impl Commander {
         let order = (tab.sort_key, tab.sort_asc);
         cx.notify();
         let listing = cx.background_spawn(async move {
-            let mut listing = list_dir(&path).map_err(|e| e.to_string())?;
+            let mut listing = list_dir(&path).map_err(|e| core_error(&e))?;
             sort_entries(&mut listing.entries, order.0, order.1);
             Ok(listing)
         });
@@ -454,8 +457,8 @@ impl Commander {
         self.load(self.active, parent, Some(from), cx).detach();
     }
 
-    /// Goes into the folder under the cursor, or opens the file with the default app.
-    pub fn open(&mut self, cx: &mut Context<Self>) {
+    /// Goes into the folder or ZIP file under the cursor, or opens the file with the default app.
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.tab().current().cloned() else {
             if self.tab().has_up() {
                 self.up(cx);
@@ -464,6 +467,9 @@ impl Commander {
         };
         if e.is_dir {
             return self.load(self.active, e.path, None, cx).detach();
+        }
+        if self.open_archived(&e, window, cx) {
+            return;
         }
         self.remember_file(&e.path);
         let open = cx.background_spawn(async move { open_with_default_app(&e.path).map(|()| e.name) });
@@ -710,6 +716,9 @@ impl Commander {
         }
         if self.preview.is_some() && !command.safe {
             return self.say(t("plan.busy"), false, cx);
+        }
+        if self.tab().archive().is_some() && crate::features::archive::REFUSED.contains(&id) {
+            return self.refuse_in_archive(cx);
         }
         if !id.starts_with("cursor.") {
             self.panes[self.active].message = None;

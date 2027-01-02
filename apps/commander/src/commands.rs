@@ -80,7 +80,7 @@ const EDIT: &[Command] = &[
 ];
 
 const REST: &[Command] = &[
-    Command::new("nav.open", ("열기", "Open"), &["Enter"], |app, _, cx| app.open(cx)).list(),
+    Command::new("nav.open", ("열기", "Open"), &["Enter"], |app, w, cx| app.open(w, cx)).list(),
     Command::new("nav.parent", ("상위 폴더로", "Parent folder"), &["Backspace"], |app, _, cx| app.up(cx)).list(),
     Command::new("nav.refresh", ("새로 고침", "Refresh"), &["Ctrl+R"], |app, _, cx| {
         app.refresh(app.active, None, cx).detach();
@@ -217,12 +217,14 @@ fn page(app: &mut Commander, direction: isize) {
 
 /// In the order the palette shows them.
 static ALL: LazyLock<Vec<&Command>> = LazyLock::new(|| {
-    use features::{ai, history, layout, multi_rename, palette, settings, themes, viewer};
+    use features::{ai, archive, history, layout, multi_rename, palette, search, settings, themes, viewer};
     let groups = [
         viewer::COMMANDS,
         TRANSFER,
         multi_rename::COMMANDS,
         EDIT,
+        archive::COMMANDS,
+        search::COMMANDS,
         history::COMMANDS,
         ai::COMMANDS,
         REST,

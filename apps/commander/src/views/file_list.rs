@@ -10,6 +10,7 @@ use crate::i18n::{pick, t, tf};
 use crate::icons::icon;
 use crate::paths::split_ext;
 use crate::sort::SortKey;
+use crate::state::file_preview::is_zip;
 use crate::state::layout::{ViewMode, columns};
 use crate::state::saved::Widths;
 use crate::theme::theme;
@@ -230,7 +231,7 @@ impl Commander {
             let cursor = ix == tab.cursor;
             let (glyph, name) = match entry {
                 None => ("up", "..".to_string()),
-                Some(e) => (if e.is_symlink { "link" } else if e.is_dir { "folder" } else { "file" }, e.name.clone()),
+                Some(e) => (if e.is_symlink { "link" } else if e.is_dir { "folder" } else if is_zip(e) { "archive" } else { "file" }, e.name.clone()),
             };
             let color = if selected {
                 c.selected_text
@@ -283,6 +284,7 @@ impl Commander {
         let glyph = match (e.is_symlink, e.is_dir) {
             (true, _) => "link",
             (_, true) => "folder",
+            _ if is_zip(e) => "archive",
             _ => "file",
         };
         let size: SharedString = match (e.is_symlink, e.is_dir) {

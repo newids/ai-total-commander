@@ -322,6 +322,10 @@ pub fn analyze(plan: &Plan) -> Analysis {
         if op.kind != OpKind::Trash {
             planned.target = check.path(op.target.as_deref(), false, &mut dirs);
         }
+        let archive = matches!(op.kind, OpKind::Extract | OpKind::Pack);
+        if archive {
+            check.items();
+        }
         check.pair(&planned);
         ops.push(planned);
     }
@@ -375,7 +379,9 @@ impl OpCheck<'_> {
             return None;
         }
         let raw_path = Path::new(raw);
-        if raw_path.parent().is_none() {
+        // Packing only reads, and the folder may be any.
+        let packs = is_source && self.op.kind == OpKind::Pack;
+        if raw_path.parent().is_none() && !packs {
             self.reject(
                 "root_target",
                 format!("a filesystem root cannot be changed: {raw}"),
@@ -405,7 +411,9 @@ impl OpCheck<'_> {
             self.reject("invalid_name", format!("path is not valid Unicode: {raw}"));
             return None;
         }
-        if resolved.parent().is_none() || (is_source && self.ctx.holds_home(&resolved)) {
+        if (resolved.parent().is_none() && !packs)
+            || (is_source && !packs && self.ctx.holds_home(&resolved))
+        {
             self.reject(
                 "root_target",
                 format!("a filesystem root or the home folder cannot be changed: {raw}"),
@@ -429,6 +437,24 @@ impl OpCheck<'_> {
         Some(resolved)
     }
 
+    fn items(&mut self) {
+        let items = &self.op.items;
+        let problem = match self.op.kind {
+            _ if self.scopes.is_some() => "only the person may use archives",
+            OpKind::Extract if items.len() != 1 => "one item is extracted at a time",
+            OpKind::Pack if items.is_empty() => "nothing to pack",
+            OpKind::Pack
+                if items.iter().any(|name| {
+                    matches!(name.as_str(), "." | "..") || paths::name_problem(name).is_some()
+                }) =>
+            {
+                "items are names in one folder"
+            }
+            _ => return,
+        };
+        self.reject("invalid_archive_op", problem.into());
+    }
+
     fn pair(&mut self, planned: &Planned) {
         let (Some(source), Some(target)) = (&planned.source, &planned.target) else {
             return;
@@ -450,6 +476,14 @@ impl OpCheck<'_> {
                 self.reject(
                     "into_self",
                     format!("cannot place a folder inside itself: {}", target.display()),
+                );
+            }
+            OpKind::Pack
+                if (self.op.items.iter()).any(|name| within(target, &source.join(name))) =>
+            {
+                self.reject(
+                    "into_self",
+                    format!("cannot pack a folder into itself: {}", target.display()),
                 );
             }
             _ => {}
@@ -500,13 +534,16 @@ fn find_conflicts(plan: &Plan, ops: &mut [Planned]) {
                 overlay.add(i, parent, Effect::NewDir);
             }
         }
-        if let Some(source) = planned.source.as_ref().filter(|_| op.kind != OpKind::Copy) {
+        let stays = matches!(op.kind, OpKind::Copy | OpKind::Extract | OpKind::Pack);
+        if let Some(source) = planned.source.as_ref().filter(|_| !stays) {
             overlay.add(i, source, Effect::Removed);
         }
         if let Some(target) = &planned.target {
+            // What comes out of an archive is not known here.
+            let archive = matches!(op.kind, OpKind::Extract | OpKind::Pack);
             let effect = match &planned.source {
-                Some(source) => Effect::ContentOf(source.clone()),
-                None => Effect::NewDir,
+                Some(source) if !archive => Effect::ContentOf(source.clone()),
+                _ => Effect::NewDir,
             };
             overlay.add(i, target, effect);
         }
@@ -522,6 +559,8 @@ fn count(plan: &Plan) -> Counts {
             OpKind::Move => counts.move_ += 1,
             OpKind::Rename => counts.rename += 1,
             OpKind::Trash => counts.trash += 1,
+            OpKind::Extract => counts.extract += 1,
+            OpKind::Pack => counts.pack += 1,
         }
     }
     counts

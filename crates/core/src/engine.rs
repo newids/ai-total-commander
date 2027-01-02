@@ -1,3 +1,4 @@
+use crate::archive::{self, Archive};
 use crate::cancel::Cancel;
 use crate::error::CoreError;
 use crate::fsops::{self, Fail, Kind, Stat};
@@ -229,6 +230,7 @@ impl Engine {
                     target: None,
                     reason: None,
                     source_stat: None,
+                    items: Vec::new(),
                 });
             }
             plan.operations.push(op);
@@ -301,6 +303,8 @@ impl Engine {
         let mut results = Vec::with_capacity(total);
         let mut undoable = false;
         let mut journal_error: Option<String> = None;
+        // Many items may come from one archive; its table of contents is read once.
+        let mut opened: Option<Archive> = None;
         for (i, (op, planned)) in plan.operations.iter().zip(&analysis.ops).enumerate() {
             let current = planned.source.as_ref().or(planned.target.as_ref());
             on_progress(Progress {
@@ -318,7 +322,7 @@ impl Engine {
                 }
                 None => {
                     let start = |inverse: &Inverse| self.journal.start_op(&batch_id, i, inverse);
-                    self.run(op, planned, snapshot[i], cancel, &start)
+                    self.run(op, planned, snapshot[i], cancel, &mut opened, &start)
                 }
             };
             if journal_error.is_none() {
@@ -365,6 +369,7 @@ impl Engine {
         planned: &Planned,
         before: Option<Stat>,
         cancel: &Cancel,
+        opened: &mut Option<Archive>,
         start: &dyn Fn(&Inverse) -> Result<(), CoreError>,
     ) -> Outcome {
         if let Some(conflict) = &planned.conflict {
@@ -417,7 +422,7 @@ impl Engine {
         let inverse = Inverse {
             action: match op.kind {
                 OpKind::Mkdir => Action::RemoveDir,
-                OpKind::Copy => Action::TrashCopy,
+                OpKind::Copy | OpKind::Extract | OpKind::Pack => Action::TrashCopy,
                 OpKind::Move | OpKind::Rename => Action::MoveBack,
                 OpKind::Trash => Action::RestoreFromTrash,
             },
@@ -431,7 +436,7 @@ impl Engine {
         if let Err(e) = fsops::create_dirs(&inverse.created_dirs) {
             return Outcome::failed(format!("parent folder could not be created: {e}"));
         }
-        let outcome = self.apply(op.kind, planned, &inverse, cancel);
+        let outcome = self.apply(op, planned, &inverse, cancel, opened);
         if outcome.inverse.is_none() {
             fsops::remove_empty_dirs(&inverse.created_dirs);
         }
@@ -440,13 +445,18 @@ impl Engine {
 
     fn apply(
         &self,
-        kind: OpKind,
+        op: &Operation,
         planned: &Planned,
         inverse: &Inverse,
         cancel: &Cancel,
+        opened: &mut Option<Archive>,
     ) -> Outcome {
         let done = || Outcome::done(Some(inverse.clone()));
-        match (kind, planned.source.as_deref(), planned.target.as_deref()) {
+        match (
+            op.kind,
+            planned.source.as_deref(),
+            planned.target.as_deref(),
+        ) {
             (OpKind::Mkdir, _, Some(target)) => match std::fs::create_dir(target) {
                 Ok(()) => done(),
                 Err(e) => Outcome::failed(e),
@@ -465,7 +475,7 @@ impl Engine {
             }
             (OpKind::Copy, Some(source), Some(target)) => {
                 match fsops::copy_tree(source, target, cancel) {
-                    Ok(copied) => match copied.skipped_links.as_slice() {
+                    Ok(copied) => match copied.skipped.as_slice() {
                         [] => done(),
                         [(link, why), ..] if link == source => Outcome::skipped(
                             "link_not_copied",
@@ -482,6 +492,36 @@ impl Engine {
                     },
                     Err(e) => Outcome::stopped(e, source),
                 }
+            }
+            (OpKind::Extract, Some(source), Some(target)) => {
+                let inner = op.items.first().map(String::as_str).unwrap_or_default();
+                if !opened.as_ref().is_some_and(|a| a.is(source)) {
+                    match Archive::open(source) {
+                        Ok(archive) => *opened = Some(archive),
+                        Err(e) => return Outcome::failed(e),
+                    }
+                }
+                let Some(archive) = opened else {
+                    return Outcome::failed("no archive");
+                };
+                if !archive.has(inner) {
+                    let inside = format!("{} / {inner}", source.display());
+                    return Outcome::skipped("source_missing", inside);
+                }
+                made(
+                    archive.extract(inner, target, cancel),
+                    source,
+                    target,
+                    inverse,
+                )
+            }
+            (OpKind::Pack, Some(source), Some(target)) => {
+                let missing = op.items.iter().map(|name| source.join(name));
+                if let Some(path) = missing.into_iter().find(|p| !fsops::occupied(p)) {
+                    return Outcome::skipped("source_missing", path.display());
+                }
+                let packed = archive::pack(source, &op.items, target, cancel);
+                made(packed, source, target, inverse)
             }
             (OpKind::Trash, Some(source), _) => match self.trash.trash(source) {
                 Ok(()) if self.trash.can_restore() => done(),
@@ -601,6 +641,18 @@ impl Engine {
                 if !fsops::occupied(copy) {
                     return Outcome::skipped("source_missing", copy.display());
                 }
+                if let Some(found) = inverse.found {
+                    if fsops::measure(copy).ok() != Some(found) {
+                        return Outcome::skipped("changed", copy.display());
+                    }
+                    return match self.trash.trash(copy) {
+                        Ok(()) => {
+                            fsops::remove_empty_dirs(&inverse.created_dirs);
+                            Outcome::done(None)
+                        }
+                        Err(e) => Outcome::failed(e),
+                    };
+                }
                 // A file copy keeps the source's size and mtime. If either differs, somebody has
                 // worked on the copy since, and taking it back would throw that work away.
                 if let (Some((size, mtime)), Ok(now)) = (op.source_stat, fsops::stat(copy)) {
@@ -657,6 +709,39 @@ impl Engine {
     }
 }
 
+/// What came out of an archive or went into one. It has no single source to compare with later, so what
+/// is there now is noted.
+fn made(
+    result: Result<fsops::Copied, Fail>,
+    source: &Path,
+    target: &Path,
+    inverse: &Inverse,
+) -> Outcome {
+    let made = match result {
+        Ok(made) => made,
+        Err(fail) => return Outcome::stopped(fail, source),
+    };
+    let message = made.skipped.first().map(|(path, why)| {
+        let n = made.skipped.len();
+        format!("left_out: {n}, {}: {why}", path.display())
+    });
+    if !fsops::occupied(target) {
+        // The only item was left out.
+        return Outcome {
+            status: OpStatus::Skipped,
+            message,
+            inverse: None,
+        };
+    }
+    Outcome {
+        message,
+        ..Outcome::done(Some(Inverse {
+            found: fsops::measure(target).ok(),
+            ..inverse.clone()
+        }))
+    }
+}
+
 /// Looks at the files to find out how far an operation got. When it started, nothing was at the
 /// target.
 fn trace(op: &Operation, source: Option<&Path>, target: Option<&Path>) -> Trace {
@@ -666,6 +751,9 @@ fn trace(op: &Operation, source: Option<&Path>, target: Option<&Path>) -> Trace 
         OpKind::Mkdir => Trace::Nothing,
         OpKind::Trash if there(source) => Trace::Nothing,
         OpKind::Trash => Trace::Done,
+        // Nothing tells a finished one from an unfinished one.
+        OpKind::Extract | OpKind::Pack if there(target) => Trace::Incomplete,
+        OpKind::Extract | OpKind::Pack => Trace::Nothing,
         OpKind::Copy => match target.and_then(|t| fsops::stat(t).ok()) {
             None => Trace::Nothing,
             Some(copy) if copy.kind == Kind::Link => Trace::Done,

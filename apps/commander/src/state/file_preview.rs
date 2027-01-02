@@ -4,8 +4,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cmdr_core::{CoreError, Entry, list_dir, read_online_preview, read_text_preview};
+use cmdr_core::{CoreError, Entry, Listing, archived_size, list_dir, read_archived, read_online_preview, read_text_preview};
 
+use crate::i18n::core_error;
 use crate::ui::list::ListState;
 
 pub const PREVIEW_BYTES: usize = 256 * 1024;
@@ -29,6 +30,8 @@ pub enum Content {
     Text { text: Arc<str>, cut: bool },
     Binary,
     Image(PathBuf),
+    /// From an archive.
+    Picture(Arc<gpui::Image>),
     /// Folders, files, and the names of the first ones.
     Folder(usize, usize, Arc<[String]>),
     CloudOnly,
@@ -41,27 +44,56 @@ pub struct Loaded {
     pub read_only: bool,
     /// Where a link goes.
     pub target: Option<String>,
+    /// What an archive, or a folder in one, holds when it is extracted.
+    pub size: Option<u64>,
 }
 
 /// Blocks; for a background thread. `download`: also a file that is only in the cloud.
 pub fn load(e: &Entry, download: bool) -> Loaded {
     let read_only = std::fs::symlink_metadata(&e.path).is_ok_and(|m| m.permissions().readonly());
-    let content = if e.is_dir { folder(&e.path) } else { file(e, download) };
+    let content = match is_zip(e).then(|| list_dir(&e.path)) {
+        Some(Ok(listing)) => contents(listing),
+        _ if e.is_dir => folder(&e.path),
+        _ => file(e, download),
+    };
+    let size = if matches!(content, Content::Folder(..)) { archived_size(&e.path) } else { None };
     let target = std::fs::read_link(&e.path).ok().filter(|_| e.is_symlink);
-    Loaded { content, read_only, target: target.map(|t| t.to_string_lossy().into_owned()) }
+    Loaded { content, read_only, target: target.map(|t| t.to_string_lossy().into_owned()), size }
+}
+
+/// Opens like a folder. Other files can be archives too (.docx, .jar), but have an app of their own.
+pub fn is_zip(e: &Entry) -> bool {
+    !e.is_dir && crate::paths::split_ext(&e.name, false).1.eq_ignore_ascii_case("zip")
 }
 
 fn folder(path: &str) -> Content {
     match list_dir(path) {
-        Ok(l) => {
-            let dirs = l.entries.iter().filter(|e| e.is_dir).count();
-            let mut entries = l.entries;
-            crate::sort::sort_entries(&mut entries, crate::sort::SortKey::Name, true);
-            let files = entries.len() - dirs;
-            Content::Folder(dirs, files, entries.into_iter().take(200).map(|e| e.name).collect())
-        }
-        Err(e) => Content::Failed(e.to_string()),
+        Ok(listing) => contents(listing),
+        Err(e) => Content::Failed(core_error(&e)),
     }
+}
+
+fn contents(listing: Listing) -> Content {
+    let dirs = listing.entries.iter().filter(|e| e.is_dir).count();
+    let mut entries = listing.entries;
+    crate::sort::sort_entries(&mut entries, crate::sort::SortKey::Name, true);
+    let files = entries.len() - dirs;
+    Content::Folder(dirs, files, entries.into_iter().take(200).map(|e| e.name).collect())
+}
+
+/// The system can only show a picture that is a file of its own.
+fn picture(e: &Entry) -> Option<Content> {
+    use gpui::ImageFormat::*;
+    let format = match crate::paths::split_ext(&e.name, false).1.to_ascii_lowercase().as_str() {
+        "png" => Png,
+        "jpg" | "jpeg" => Jpeg,
+        "gif" => Gif,
+        "webp" => Webp,
+        "bmp" => Bmp,
+        _ => return None,
+    };
+    let bytes = read_archived(&e.path, IMAGE_MAX as usize)?;
+    Some(Content::Picture(Arc::new(gpui::Image::from_bytes(format, bytes))))
 }
 
 fn file(e: &Entry, download: bool) -> Content {
@@ -71,11 +103,11 @@ fn file(e: &Entry, download: bool) -> Content {
     // The first one refuses files that are only in the cloud, before anything reads them.
     let read = if download { read_online_preview } else { read_text_preview };
     match read(&e.path, PREVIEW_BYTES) {
-        Ok(_) if image && e.size <= IMAGE_MAX => Content::Image(e.path.clone().into()),
+        Ok(_) if image && e.size <= IMAGE_MAX => picture(e).unwrap_or_else(|| Content::Image(e.path.clone().into())),
         Ok(p) if p.binary => Content::Binary,
         Ok(p) => Content::Text { text: p.text.into(), cut: p.truncated },
         Err(CoreError::CloudOnly(_)) => Content::CloudOnly,
-        Err(e) => Content::Failed(e.to_string()),
+        Err(e) => Content::Failed(core_error(&e)),
     }
 }
 

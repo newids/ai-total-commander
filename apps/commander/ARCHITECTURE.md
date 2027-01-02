@@ -43,6 +43,19 @@ opened by hand although they would fold; `measure_panes` drops a mark once it ma
 - In the tree view a tab's entries include those of opened folders, so `targets()` may span folders.
   A feature that needs one folder calls `one_folder`.
 
+## Archives and search
+
+- `list_dir` and the preview functions of the core accept paths that lead into a ZIP file. The list
+  then has `Listing::archive` (`Tab::archive()`). Nothing else understands such paths: use
+  `tree_folder()` where a real folder is needed.
+- `OpKind::Extract` and `OpKind::Pack` go through `submit` like every other operation. Extraction is
+  one operation per item, packing one per archive; both can be undone.
+- Commands that would change something are refused inside an archive, in `run`, by the list
+  `features/archive.rs::REFUSED`. Add new changing commands there.
+- `features/search.rs` runs `cmdr_core::search` on a background thread and takes over new results
+  every 100 ms. They are sorted at the end, unless the person has moved the cursor by then. The
+  dialog stays in `Commander::search`, so its results are there when it is opened again.
+
 ## Colour themes
 
 A theme is a VS Code colour theme file. `theme/load.rs` maps its keys to the twenty colours of

@@ -67,6 +67,11 @@ impl Tab {
         self.listing.as_ref().map_or(&[], |l| &l.entries)
     }
 
+    /// The archive file, while the list shows what is in one.
+    pub fn archive(&self) -> Option<&str> {
+        self.listing.as_ref()?.archive.as_deref()
+    }
+
     /// Whether the first row is "..".
     pub fn has_up(&self) -> bool {
         self.filter.is_empty() && self.listing.as_ref().is_some_and(|l| l.parent.is_some())
@@ -412,6 +417,7 @@ mod tests {
             path: dir.into(),
             parent: Some(r"C:\".into()),
             entries: names.iter().map(|n| entry(&format!(r"{dir}\{n}"), false)).collect(),
+            archive: None,
         }
     }
 
@@ -479,7 +485,7 @@ mod tests {
         };
         let mut t = Tab::new(1, "/d".into(), SortKey::Name, true);
         let all = vec![of("/d/a", true), of("/d/b", false)];
-        let l = Listing { path: "/d".into(), parent: Some("/".into()), entries: all };
+        let l = Listing { path: "/d".into(), parent: Some("/".into()), entries: all, archive: None };
         load(&mut t, l.clone(), None);
         t.move_to(2);
         t.set_open("/d/a", Some(vec![of("/d/a/x", false)]));

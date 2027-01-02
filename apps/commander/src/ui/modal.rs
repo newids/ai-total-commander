@@ -94,10 +94,17 @@ impl Commander {
         cx: &mut Context<Self>,
         build: impl FnOnce(&mut Window, &mut Context<M>) -> M,
     ) -> Entity<M> {
+        let modal = cx.new(|cx| build(window, cx));
+        self.show_modal(&modal, window, cx);
+        modal
+    }
+
+    /// Shows a dialog that was made before, as it was left.
+    pub fn show_modal<M: Modal>(&mut self, modal: &Entity<M>, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(top), Some(focus)) = (self.modals.last_mut(), window.focused(cx)) {
             top.last_focus = focus;
         }
-        let modal = cx.new(|cx| build(window, cx));
+        let modal = modal.clone();
         let id = modal.entity_id();
         let root = cx.focus_handle();
         let focus = modal.read(cx).initial_focus(cx).unwrap_or_else(|| root.clone());
@@ -117,7 +124,6 @@ impl Commander {
         });
         focus.focus(window, cx);
         cx.notify();
-        modal
     }
 
     pub fn close_modal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {

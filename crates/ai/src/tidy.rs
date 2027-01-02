@@ -305,6 +305,7 @@ fn operation(
 ) -> Operation {
     let text = |p: &Path| p.to_string_lossy().into_owned();
     Operation {
+        items: Vec::new(),
         id: uuid::Uuid::new_v4().to_string(),
         kind,
         source: source.map(text),

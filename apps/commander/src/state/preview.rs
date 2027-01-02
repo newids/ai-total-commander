@@ -38,6 +38,8 @@ pub struct Stats {
     pub moved: usize,
     pub rename: usize,
     pub trash: usize,
+    pub extract: usize,
+    pub pack: usize,
     pub conflicts: usize,
     pub excluded: usize,
 }
@@ -139,6 +141,8 @@ impl PlanPreview {
                 OpKind::Move => s.moved += 1,
                 OpKind::Rename => s.rename += 1,
                 OpKind::Trash => s.trash += 1,
+                OpKind::Extract => s.extract += 1,
+                OpKind::Pack => s.pack += 1,
             }
         }
         s
@@ -152,7 +156,7 @@ impl PlanPreview {
 
     pub fn can_run(&self) -> bool {
         let s = self.stats();
-        self.open_violations().is_empty() && s.mkdir + s.copy + s.moved + s.rename + s.trash > 0
+        self.open_violations().is_empty() && s.mkdir + s.copy + s.moved + s.rename + s.trash + s.extract + s.pack > 0
     }
 
     pub fn mark(&self, node: &TreeNode) -> Mark {
@@ -180,7 +184,7 @@ impl PlanPreview {
 
     /// The old name, when that differs from what the row already shows.
     pub fn origin(&self, node: &TreeNode) -> Option<&str> {
-        let o = self.op(node)?;
+        let o = self.op(node).filter(|o| !matches!(o.kind, OpKind::Extract | OpKind::Pack))?;
         o.target.as_ref()?;
         let from = basename(o.source.as_deref()?);
         (o.kind == OpKind::Rename || fold(from) != fold(&node.name)).then_some(from)

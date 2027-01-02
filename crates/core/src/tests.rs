@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
+mod archive;
+mod search;
+
 /// Keeps "trashed" items in a private folder.
 struct FakeTrash {
     dir: PathBuf,
@@ -170,6 +173,7 @@ fn raw(kind: OpKind, source: Option<String>, target: Option<String>) -> Operatio
         target,
         reason: None,
         source_stat: None,
+        items: Vec::new(),
     }
 }
 

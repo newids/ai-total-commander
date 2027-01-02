@@ -19,6 +19,14 @@ pub enum CoreError {
     NotAFile(String),
     #[error("file is stored in the cloud only and was not downloaded: {0}")]
     CloudOnly(String),
+    #[error("not a ZIP archive: {0}")]
+    NotAnArchive(String),
+    #[error("{0}: {1}")]
+    BadArchive(String, String),
+    #[error("encrypted with a password: {0}")]
+    Encrypted(String),
+    #[error("the search pattern is not valid: {0}")]
+    BadPattern(String),
     #[error("batch not found: {0}")]
     BatchNotFound(String),
     #[error("batch was already undone: {0}")]

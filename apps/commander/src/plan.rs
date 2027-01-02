@@ -14,6 +14,7 @@ pub fn op(kind: OpKind, source: Option<&str>, target: Option<String>) -> Operati
         target,
         reason: None,
         source_stat: None,
+        items: Vec::new(),
     }
 }
 
@@ -41,13 +42,18 @@ pub fn op_path(o: &Operation) -> &str {
 
 /// What the person knows the item as.
 pub fn op_name(o: &Operation) -> &str {
+    match o.kind {
+        // The item, unless everything goes into a folder named after the archive.
+        OpKind::Extract | OpKind::Pack => return basename(op_path(o)),
+        _ => {}
+    }
     basename(o.source.as_deref().or(o.target.as_deref()).unwrap_or_default())
 }
 
 /// The kinds in a plan, the one the person asked for first. Mkdir is left out unless it is the only
 /// one, because it prepares the others; trash comes last for the same reason.
 pub fn kinds(plan: &Plan) -> Vec<OpKind> {
-    let order = [OpKind::Copy, OpKind::Move, OpKind::Rename, OpKind::Trash];
+    let order = [OpKind::Extract, OpKind::Pack, OpKind::Copy, OpKind::Move, OpKind::Rename, OpKind::Trash];
     let has = |kind: &OpKind| plan.operations.iter().any(|o| o.kind == *kind);
     let found: Vec<_> = order.into_iter().filter(has).collect();
     if found.is_empty() { vec![OpKind::Mkdir] } else { found }
@@ -61,6 +67,8 @@ pub fn kind_key(kind: OpKind) -> &'static str {
         OpKind::Move => "move",
         OpKind::Rename => "rename",
         OpKind::Trash => "trash",
+        OpKind::Extract => "extract",
+        OpKind::Pack => "pack",
     }
 }
 
@@ -166,7 +174,7 @@ impl Tree {
         }
         let leaving: HashSet<String> = ops
             .iter()
-            .filter(|o| o.kind != OpKind::Copy)
+            .filter(|o| !matches!(o.kind, OpKind::Copy | OpKind::Extract | OpKind::Pack))
             .filter_map(|o| o.source.as_deref().map(fold))
             .collect();
         for e in existing {

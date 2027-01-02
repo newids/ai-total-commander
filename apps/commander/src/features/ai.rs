@@ -53,6 +53,9 @@ impl Commander {
             );
             return self.run("ai.settings", window, cx);
         }
+        if self.tab().archive().is_some() {
+            return self.refuse_in_archive(cx);
+        }
         let service = match self.ai.service() {
             Ok(service) => service,
             Err(e) => {
@@ -68,7 +71,7 @@ impl Commander {
         // Items of opened subfolders would be taken for items of this one.
         items.retain(|e| dirname(&e.path) == Some(folder.as_str()));
         let both = self.panels.shown.lists == [true; 2] && !self.layout.linked;
-        let other = self.panes[self.other()].tab().listing.as_ref().filter(|_| both).map(|l| l.path.clone());
+        let other = self.panes[self.other()].tab().listing.as_ref().filter(|l| both && l.archive.is_none()).map(|l| l.path.clone());
         let probe = Job::new("", &folder, other.as_deref(), items.clone());
         if probe.is_empty() {
             let text = "보낼 항목이 없습니다. 숨긴 항목과 보호 대상은 보내지 않습니다.";

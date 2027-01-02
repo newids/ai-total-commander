@@ -301,11 +301,27 @@ pub fn remove_empty_dirs(dirs: &[PathBuf]) {
 #[derive(Default)]
 pub struct Copied {
     created: Vec<(PathBuf, Kind)>,
-    /// Links that could not be recreated, with the reason.
-    pub skipped_links: Vec<(PathBuf, String)>,
+    /// What was left out (links that could not be recreated, for example), with the reason.
+    pub skipped: Vec<(PathBuf, String)>,
 }
 
 impl Copied {
+    pub fn add(&mut self, path: PathBuf, kind: Kind) {
+        self.created.push((path, kind));
+    }
+
+    /// Takes everything back if the work has failed.
+    pub fn settle(self, result: Result<(), String>, cancel: &Cancel) -> Result<Self, Fail> {
+        let Err(message) = result else {
+            return Ok(self);
+        };
+        match self.remove() {
+            Ok(()) if cancel.requested() => Err(Fail::Cancelled),
+            Ok(()) => Err(Fail::Error(message)),
+            Err(leftover) => Err(Fail::Error(message + &leftover)),
+        }
+    }
+
     fn remove(self) -> Result<(), String> {
         let mut leftover = None;
         for (path, kind) in self.created.into_iter().rev() {
@@ -332,17 +348,11 @@ impl Copied {
 /// created is removed again.
 pub fn copy_tree(from: &Path, to: &Path, cancel: &Cancel) -> Result<Copied, Fail> {
     let mut done = Copied::default();
-    match copy_into(from, to, &mut done, cancel) {
-        Ok(()) => Ok(done),
-        Err((path, e)) => {
-            let leftover = done.remove().err();
-            if cancel.requested() && leftover.is_none() {
-                return Err(Fail::Cancelled);
-            }
-            let leftover = leftover.unwrap_or_default();
-            Err(Fail::Error(format!("{}: {e}{leftover}", path.display())))
-        }
-    }
+    let result = copy_into(from, to, &mut done, cancel);
+    done.settle(
+        result.map_err(|(path, e)| format!("{}: {e}", path.display())),
+        cancel,
+    )
 }
 
 fn copy_into(
@@ -365,7 +375,7 @@ fn copy_into(
                     if e.kind() == ErrorKind::AlreadyExists {
                         return Err(at(e));
                     }
-                    done.skipped_links.push((src, e.to_string()));
+                    done.skipped.push((src, e.to_string()));
                     continue;
                 }
             }
@@ -451,7 +461,7 @@ pub fn move_across(
     cancel: &Cancel,
 ) -> Result<(), Fail> {
     let copied = copy_tree(from, to, cancel)?;
-    let problem = if let Some((link, why)) = copied.skipped_links.first() {
+    let problem = if let Some((link, why)) = copied.skipped.first() {
         Some(format!(
             "link could not be copied: {}: {why}",
             link.display()

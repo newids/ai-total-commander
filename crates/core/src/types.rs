@@ -24,6 +24,9 @@ pub struct Listing {
     /// None at a filesystem root.
     pub parent: Option<String>,
     pub entries: Vec<Entry>,
+    /// The archive file, if this is a folder inside one (or the archive itself).
+    #[serde(default)]
+    pub archive: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -46,6 +49,11 @@ pub enum OpKind {
     Rename,
     /// source = path to send to the OS trash.
     Trash,
+    /// source = archive file, items = one path inside it ("" for everything), target = full
+    /// destination path of that item.
+    Extract,
+    /// source = folder, items = names in it, target = archive to create.
+    Pack,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -60,6 +68,9 @@ pub struct Operation {
     /// since, the operation is a conflict. None for folders and links.
     #[serde(default)]
     pub source_stat: Option<SourceStat>,
+    /// For Extract and Pack. Paths inside an archive have `/` between the names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +133,10 @@ pub struct Counts {
     pub move_: usize,
     pub rename: usize,
     pub trash: usize,
+    #[serde(default)]
+    pub extract: usize,
+    #[serde(default)]
+    pub pack: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

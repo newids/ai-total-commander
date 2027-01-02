@@ -16,7 +16,7 @@ use gpui::{
 use crate::app::Commander;
 use crate::commands::Command;
 use crate::format::format_size;
-use crate::i18n::{t, tf};
+use crate::i18n::{core_error, t, tf};
 use crate::keymap::chord_of;
 use crate::theme::theme;
 use crate::ui::list::{ListState, SCROLLBAR_W, virtual_list};
@@ -164,7 +164,7 @@ impl ViewerDialog {
         let (path, fonts) = (entry.path.clone(), cx.text_system().clone());
         let read = cx.background_spawn(async move {
             let TextPreview { text, truncated, binary, .. } =
-                read_text_preview(&path, PREVIEW_BYTES).map_err(|e| e.to_string())?;
+                read_text_preview(&path, PREVIEW_BYTES).map_err(|e| core_error(&e))?;
             if binary {
                 return Ok((Content::Binary, None));
             }

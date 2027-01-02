@@ -47,6 +47,11 @@ const ADDED: [(&str, &str); 2] = [
     // One of the constants below, until the person has decided what to do.
     ("interrupted", "INTEGER NOT NULL DEFAULT 0"),
 ];
+/// The same for `ops`.
+const ADDED_TO_OPS: [(&str, &str); 1] = [
+    // JSON array; only for operations on archives.
+    ("items", "TEXT"),
+];
 const INTERRUPTED_RUN: i64 = 1;
 const INTERRUPTED_UNDO: i64 = 2;
 
@@ -76,7 +81,7 @@ pub struct Inverse {
     pub created_dirs: Vec<PathBuf>,
     /// Unix seconds, for finding the item in the trash.
     pub trashed_at: Option<i64>,
-    /// The incomplete copy as it was found.
+    /// The incomplete copy as it was found, or what an operation on an archive has made.
     #[serde(default)]
     pub found: Option<Measure>,
 }
@@ -125,6 +130,8 @@ fn kind_name(kind: OpKind) -> &'static str {
         OpKind::Move => "move",
         OpKind::Rename => "rename",
         OpKind::Trash => "trash",
+        OpKind::Extract => "extract",
+        OpKind::Pack => "pack",
     }
 }
 
@@ -202,14 +209,16 @@ impl Journal {
         let mut db = db;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
-        for (name, kind) in ADDED {
+        let batches = ADDED.map(|column| ("batches", column));
+        let ops = ADDED_TO_OPS.map(|column| ("ops", column));
+        for (table, (name, kind)) in batches.into_iter().chain(ops) {
             let known: bool = tx.query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('batches') WHERE name = ?1",
-                [name],
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+                [table, name],
                 |row| row.get(0),
             )?;
             if !known {
-                tx.execute_batch(&format!("ALTER TABLE batches ADD COLUMN {name} {kind}"))?;
+                tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}"))?;
             }
         }
         tx.pragma_update(None, "user_version", 2)?;
@@ -252,8 +261,8 @@ impl Journal {
         }
         {
             let mut insert = tx.prepare(
-                "INSERT INTO ops (batch_id, seq, op_id, kind, source, target, size, mtime_ns)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO ops (batch_id, seq, op_id, kind, source, target, size, mtime_ns, items)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for (seq, new) in ops.iter().enumerate() {
                 insert.execute(params![
@@ -265,6 +274,9 @@ impl Journal {
                     text(new.target),
                     new.stat.map(|s| i64::try_from(s.size).unwrap_or(i64::MAX)),
                     new.stat.and_then(|s| s.mtime_ns),
+                    (!new.op.items.is_empty())
+                        .then(|| json(&new.op.items))
+                        .transpose()?,
                 ])?;
             }
         }
@@ -331,7 +343,7 @@ impl Journal {
     pub fn open_ops(&self, batch: &str) -> Result<Vec<OpenOp>, CoreError> {
         let db = self.db();
         let mut query = db.prepare(
-            "SELECT seq, status, op_id, kind, source, target, size, mtime_ns, inverse FROM ops
+            "SELECT seq, status, op_id, kind, source, target, size, mtime_ns, inverse, items FROM ops
              WHERE batch_id = ?1 AND (status IN ('pending', 'running')
                 OR (status = 'failed' AND inverse IS NOT NULL AND undo_status IS NOT 'done'))
              ORDER BY seq",
@@ -349,6 +361,8 @@ impl Journal {
                         "copy" => OpKind::Copy,
                         "move" => OpKind::Move,
                         "rename" => OpKind::Rename,
+                        "extract" => OpKind::Extract,
+                        "pack" => OpKind::Pack,
                         _ => OpKind::Trash,
                     },
                     source: row.get(4)?,
@@ -359,6 +373,10 @@ impl Journal {
                         size: u64::try_from(size).unwrap_or(0),
                         mtime_ns: Some(mtime),
                     }),
+                    items: row
+                        .get::<_, Option<String>>(9)?
+                        .and_then(|json| serde_json::from_str(&json).ok())
+                        .unwrap_or_default(),
                 },
                 inverse: row
                     .get::<_, Option<String>>(8)?

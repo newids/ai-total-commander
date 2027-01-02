@@ -91,7 +91,7 @@ impl Commander {
         let c = theme();
         let Some(node) = self.panels.tree.rows.get(ix) else { return div().into_any_element() };
         let focused = self.panels.tree_focus.is_focused(window);
-        let here = node.folder.path == self.tab().path;
+        let here = node.folder.path == self.tree_folder();
         let cursor = ix == self.panels.tree.cursor;
         let open = node.open;
         div()

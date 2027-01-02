@@ -19,7 +19,7 @@ use crate::dialogs::prompt::PromptDialog;
 use crate::dialogs::recover::RecoverDialog;
 use crate::dialogs::result::ResultDialog;
 use crate::format::format_date;
-use crate::i18n::{issue_text, t, tf};
+use crate::i18n::{issue_text, pick, t, tf};
 use crate::matching::globs;
 use crate::paths::{dirname, join, nfc};
 use crate::plan::{demo_ai_plan, describe, is_blocked, op, op_name, transfer, user_plan};
@@ -454,7 +454,13 @@ impl Commander {
     /// Copies or moves the targets to the folder shown in the other pane.
     pub fn transfer(&mut self, kind: OpKind, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.tab().targets();
-        if !items.is_empty() && !self.has_target() {
+        let inside = self.tab().archive().is_some();
+        let into = self.has_target() && self.panes[self.other()].tab().archive().is_some();
+        if into && !inside {
+            let text = "압축 파일 안으로는 복사하거나 이동할 수 없습니다. 새 압축 파일은 Alt+F5로 만듭니다.";
+            return self.say(pick(text, "Nothing can be copied or moved into an archive. Alt+F5 makes a new one."), false, cx);
+        }
+        if !items.is_empty() && (!self.has_target() || into) {
             return self.transfer_to(kind, items, window, cx);
         }
         // The other pane may show an error over its last good listing; that listing is the target.
@@ -472,7 +478,13 @@ impl Commander {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let plan = user_plan(transfer(kind, items, dir), describe(kind, &names(items), Some(dir)));
+        let plan = match self.tab().archive() {
+            Some(archive) => {
+                let ops = crate::features::archive::extract(archive, items, dir);
+                user_plan(ops, describe(OpKind::Extract, &names(items), Some(dir)))
+            }
+            None => user_plan(transfer(kind, items, dir), describe(kind, &names(items), Some(dir))),
+        };
         self.submit(plan, Submit { preview: items.len() >= PREVIEW_FROM, ..Submit::default() }, window, cx);
     }
 
@@ -541,14 +553,14 @@ impl Commander {
     }
 }
 
-fn names(items: &[Entry]) -> Vec<&str> {
+pub fn names(items: &[Entry]) -> Vec<&str> {
     items.iter().map(|e| e.name.as_str()).collect()
 }
 
 fn result_error(e: &CoreError) -> String {
     match e {
         CoreError::Journal(detail) => journal_error(&detail.to_string()),
-        other => other.to_string(),
+        other => crate::i18n::core_error(other),
     }
 }
 
