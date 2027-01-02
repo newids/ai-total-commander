@@ -932,6 +932,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmdr-mcp"
+version = "0.1.0"
+dependencies = [
+ "cmdr-core",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -971,6 +983,7 @@ dependencies = [
  "cmdr-ai",
  "cmdr-core",
  "cmdr-index",
+ "cmdr-mcp",
  "futures",
  "gpui",
  "gpui_platform",

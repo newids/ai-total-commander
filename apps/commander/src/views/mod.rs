@@ -92,6 +92,7 @@ impl Render for Commander {
             })
             .child(self.render_panes(window, cx))
             .children(self.render_plan_bar(cx))
+            .children(self.agents_bar(window, cx))
             .children(self.queue_bar())
             .child(self.render_command_line(window, cx))
             .child(self.render_keys(cx))

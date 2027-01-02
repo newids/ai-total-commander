@@ -83,6 +83,8 @@ becomes active. A test checks the contrast of every built-in theme.
   becomes a plan with origin `Ai` whose scope is the open folders; the engine checks it like any other.
 - `select.rs`: a sentence becomes `Conditions`. Only the sentence and the date are sent, no names.
 - `rename.rs`: a sentence and up to 20 names become a `Rule` for the multi-rename dialog.
+- `documents.rs`: a question or a summary about up to 10 selected documents, whose text is sent. The
+  document markers carry a random code; quotes are compared with the text that was sent.
 - `log.rs`: what was sent when, without contents.
 
 In the app: `state/ai.rs` (settings, error texts), `features/ai.rs` (the flow), `dialogs/ai_settings.rs`,
@@ -103,13 +105,30 @@ name of its server and model (`embed::space`), because vectors of different mode
 A model that runs inside the app later only has to produce vectors under a name of its own.
 
 `features/meaning.rs` has the search dialog and the job (scan, consent, send), which goes on when the
-dialogs are closed. `dialogs/index_folders.rs` manages the folders. This is the only feature that sends
-the contents of files. Unless the server is on this computer, `ConsentDialog` comes before every
+dialogs are closed. `dialogs/index_folders.rs` manages the folders. This and questions
+about documents are the only features that send the contents of files. Unless the server is on this computer, `ConsentDialog` comes before every
 transfer, and only while the folder dialog is in front.
 
 Parsers of document formats may panic or never end, and the release build aborts on a panic. So
 `state/reader.rs` starts the app itself with `--read-text FILE`, which `main` handles before any window
 opens. Add a format in `crates/index/src/read.rs`.
+
+## Rules
+
+`state/rules.rs` has the format (`rules.json`), running (`sort`) and making steps from a plan
+(`from_plan`). No AI takes part. A rule only makes a plan with origin `User`, which is always shown in
+the preview. Rename presets are the `Spec` of the multi-rename dialog and open that dialog.
+
+## Agents of other programs
+
+`crates/mcp` is an MCP server over stdio; `main` starts it for `--mcp` before any window opens. It is a
+process of the agent, and has no tool that changes files. It and the app share the folder `mcp` in the
+data folder: `settings.json` (written by the app), `plans/ID.json` (by the server) and `plans/ID.state`
+(by the app), and `record.jsonl`. `guard.rs` is the only way from a path of an agent to a file.
+
+`features/agents.rs` looks for new plans every second while a folder is connected. `app.lock` decides
+which window does. The engine checks a plan before the person sees it. A plan never opens by itself,
+because a key meant for the list could approve it. `queue.rs` reports the result to the agent.
 
 ## Features
 

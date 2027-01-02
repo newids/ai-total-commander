@@ -271,6 +271,7 @@ impl AiSettingsDialog {
             app.update(cx, |app, cx| {
                 let on = settings.enabled;
                 app.ai = settings;
+                app.tell_agents_offline(cx);
                 cx.notify();
                 let text = match kept {
                     Some(Stored::Session) => pick(

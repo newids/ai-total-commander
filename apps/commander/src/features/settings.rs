@@ -10,7 +10,7 @@ use crate::ui::picker::{PickItem, Picker};
 
 pub const COMMANDS: &[Command] = &[Command::new("app.settings", ("설정", "Settings"), &["Ctrl+,"], open).safe()];
 
-const ITEMS: [&str; 11] = [
+const ITEMS: [&str; 13] = [
     "theme.pick",
     "view.themeSystem",
     "theme.folder",
@@ -20,6 +20,8 @@ const ITEMS: [&str; 11] = [
     "ai.embedding",
     "ai.folders",
     "ai.log",
+    "agents.connect",
+    "agents.record",
     "layout.linked",
     "layout.classic",
 ];
@@ -30,6 +32,8 @@ fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
         "view.language" => pick("한국어", "English").to_string(),
         "ai.settings" if app.ai.enabled => pick("켜짐", "on").to_string(),
         "ai.settings" => pick("꺼짐", "off").to_string(),
+        "agents.connect" if app.agents.settings.enabled => pick("연결됨", "connected").to_string(),
+        "agents.connect" => pick("연결 안 함", "off").to_string(),
         "layout.linked" if app.layout.linked => pick("연결 목록", "linked").to_string(),
         "layout.linked" => pick("독립 목록", "independent").to_string(),
         _ => String::new(),

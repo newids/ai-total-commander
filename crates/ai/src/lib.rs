@@ -2,15 +2,18 @@
 //!
 //! - [`tidy`], [`select`], [`rename`]: one task each. They build what is sent and turn the answer into
 //!   a [`cmdr_core::Plan`], conditions or a rename rule.
+//! - [`documents`]: questions about the text of documents. The only task that sends contents.
 //! - [`embed`]: texts as vectors, for finding documents by meaning.
 //! - [`client`]: one request to any provider: rules, retries, streaming, cancelling, errors.
 //! - `wire`: the formats of the providers.
 //! - [`address`]: where a request may go. [`keys`]: API keys. [`log`]: what was sent when.
 //!
 //! A model never gets a full path, a tool or access to the disk. Its answer is data. A plan gets origin
-//! `Ai`, is checked by the engine and approved by the person; conditions and rules fill in a dialog.
+//! `Ai`, is checked by the engine and approved by the person; conditions and rules fill in a dialog;
+//! an answer about documents is only shown.
 pub mod address;
 pub mod client;
+pub mod documents;
 pub mod embed;
 mod error;
 pub mod keys;

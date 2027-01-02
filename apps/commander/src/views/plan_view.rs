@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::app::Commander;
 use crate::i18n::{pick, issue_text, t, tf};
+use crate::features::rules::has_steps;
 use crate::icons::icon;
 use crate::keymap::chord_of;
 use crate::paths::dirname;
@@ -22,7 +23,7 @@ impl Commander {
         let Some(preview) = &mut self.preview else { return false };
         let chord = chord_of(e);
         if matches!(chord.as_str(), "Tab" | "Shift+Tab") {
-            let usable = [true, preview.can_run(), true, true, preview.as_tree];
+            let usable = [true, preview.can_run(), true, true, preview.as_tree, has_steps(&preview.plan)];
             let n = self.plan_focus.len();
             let at = self.plan_focus.iter().position(|f| f.is_focused(window)).unwrap_or(0);
             let step = if chord == "Tab" { 1 } else { n - 1 };
@@ -300,7 +301,7 @@ impl Commander {
                 .child(icon("blocked", 14., c.bad))
                 .child(text)
         });
-        let [_, run, cancel, view, existing] = &self.plan_focus;
+        let [_, run, cancel, view, existing, rule] = &self.plan_focus;
         let line = || div().flex().items_center().gap(px(8.));
         Some(
             div()
@@ -390,6 +391,14 @@ impl Commander {
                                 cx.listener(|this, _: &Press, _, cx| this.toggle_existing(cx)),
                             )
                         })
+                        .child(button(
+                            "rule",
+                            pick("규칙으로 저장", "Save as rule"),
+                            Kind::Normal,
+                            !has_steps(&preview.plan),
+                            rule,
+                            cx.listener(|this, _: &Press, window, cx| this.run("rules.fromPlan", window, cx)),
+                        ))
                         .child(cut(t("plan.keys")).flex_1().text_right().text_color(c.dim)),
                 ),
         )

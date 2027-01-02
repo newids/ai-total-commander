@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use cmdr_core::{BatchResult, Cancel, CoreError, Engine, OpResult, OpStatus, Plan, Progress, workload};
+use cmdr_core::{BatchResult, Cancel, CoreError, Engine, OpResult, OpStatus, Origin, Plan, Progress, workload};
 use gpui::{
     AnyElement, App, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent,
     MouseButton, Pixels, Role, Subscription, Task, Window, div, prelude::*, px, relative,
@@ -55,6 +55,8 @@ pub struct Job {
     names: HashMap<String, String>,
     /// The batch it takes back.
     undoes: Option<String>,
+    /// The plan of an agent, which gets to know how it went.
+    agent: Option<String>,
     focus: Option<Focus>,
     /// When the person asked for it.
     since: Instant,
@@ -106,8 +108,9 @@ impl Job {
         let work: Work = Box::new(move |engine, cancel, report| engine.execute_until(&run, cancel, report));
         let need = Need { heavy, touches: Touches::of(&plan) };
         let title = plan.command.clone().unwrap_or_else(|| t("progress.title"));
+        let agent = (plan.origin == Origin::Mcp).then(|| plan.id.clone());
         let plan = heavy.then_some(plan);
-        Self { id: 0, title, need, plan, names, undoes: None, focus: None, since: Instant::now(), state: State::Waiting(Some(work)) }
+        Self { id: 0, title, need, plan, names, undoes: None, agent, focus: None, since: Instant::now(), state: State::Waiting(Some(work)) }
     }
 
     /// Takes back a batch. Which files that touches is not known here, so it runs alone.
@@ -125,6 +128,7 @@ impl Job {
             plan: None,
             names: HashMap::new(),
             undoes: Some(batch_id),
+            agent: None,
             focus: None,
             since: Instant::now(),
             state: State::Waiting(Some(work)),
@@ -330,6 +334,9 @@ impl Commander {
         let Some(at) = self.queue.jobs.iter().position(|job| job.id == id) else { return };
         let mut job = self.queue.jobs.remove(at);
         self.queue.finished += 1;
+        if let Some(agent) = job.agent.take() {
+            self.agent_plan_over(&agent, Some(&result));
+        }
         let focus = job.focus.take().filter(|focus| focus.place == self.place()).map(|focus| focus.name);
         self.reload_when_settled(focus, cx);
         match &result {
@@ -422,7 +429,11 @@ impl Commander {
         match self.queue.find(id).map(|job| &job.state) {
             Some(State::Running(running)) => running.cancel.request(),
             Some(_) => {
+                let agent = self.queue.find(id).and_then(|job| job.agent.take());
                 self.queue.jobs.retain(|job| job.id != id);
+                if let Some(agent) = agent {
+                    self.agent_plan_over(&agent, None);
+                }
                 // Others may have waited for it.
                 self.start_jobs(window, cx);
             }
@@ -569,11 +580,11 @@ impl Bar {
     }
 }
 
-/// A small button for the bar. Like the other buttons of the main window it never takes the focus.
-fn small(
+/// A small button for a bar. Like the other buttons of the main window it never takes the focus.
+pub fn small(
     id: &'static str,
     label: &'static str,
-    cx: &Context<Bar>,
+    cx: &App,
     on: impl Fn(&mut Commander, &mut Window, &mut Context<Commander>) + 'static,
 ) -> gpui::Stateful<Div> {
     let c = theme();

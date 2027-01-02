@@ -9,18 +9,23 @@ use cmdr_ai::rename::{LetterCase, Rule};
 use cmdr_core::{Entry, OpKind, Operation};
 use gpui::{
     AnyElement, App, Context, Div, DismissEvent, Entity, EventEmitter, FocusHandle, Global,
-    KeyDownEvent, MouseButton, Role, Subscription, Window, deferred, div, prelude::*, px,
+    KeyDownEvent, MouseButton, Role, Subscription, Task, Window, deferred, div, prelude::*, px,
 };
 use regex::{Captures, NoExpand, Regex, RegexBuilder};
 
+use serde::{Deserialize, Serialize};
+
 use crate::app::{Commander, Side};
 use crate::commands::Command;
+use crate::dialogs::prompt::PromptDialog;
+use crate::features::rules::problem;
 use crate::flow::Submit;
 use crate::format::local_day;
 use crate::i18n::{pick, t, tf};
 use crate::icons::icon;
 use crate::paths::{dirname, fold, is_valid_name, join, split_ext};
 use crate::plan::{describe, op, user_plan};
+use crate::state::rules;
 use crate::theme::theme;
 use crate::ui::input::{InputChanged, TextInput};
 use crate::ui::list::{ListState, ROW, SCROLLBAR_W, virtual_list};
@@ -60,7 +65,8 @@ fn preview(
 
 // ---- the names ----
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum CaseMode {
     Keep,
     Lower,
@@ -83,8 +89,10 @@ impl CaseMode {
     }
 }
 
-#[derive(Clone, Debug)]
-struct Spec {
+/// Also kept as a preset; see `state/rules.rs`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Spec {
     name_mask: String,
     ext_mask: String,
     search: String,
@@ -420,8 +428,8 @@ pub struct MultiRenameDialog {
     /// The list of letter cases is open; holds what Escape goes back to.
     case_menu: Option<CaseMode>,
     checks: [FocusHandle; 3],
-    /// Preview, cancel, ask the AI.
-    buttons: [FocusHandle; 3],
+    /// Preview, cancel, ask the AI, save as a preset.
+    buttons: [FocusHandle; 4],
     /// AI is on, so there is a button for it.
     ai: bool,
     /// What the AI says its rule does, and what it cannot do.
@@ -466,13 +474,46 @@ impl MultiRenameDialog {
         }
     }
 
-    /// Fills in a rule that a model wrote.
-    pub fn apply(&mut self, rule: &Rule, cx: &mut Context<Self>) {
-        let (start, step, digits) = (rule.start.to_string(), rule.step.to_string(), rule.digits.to_string());
-        let texts = [&rule.name_mask, &rule.ext_mask, &start, &step, &digits, &rule.search, &rule.replace];
-        for (input, text) in self.fields.iter().zip(texts) {
+    /// Fills in a preset.
+    pub fn with_spec(mut self, spec: Spec, cx: &mut Context<Self>) -> Self {
+        self.fill([&spec.name_mask, &spec.ext_mask, &spec.search, &spec.replace], [spec.start, spec.step, spec.digits], cx);
+        self.outcome = Rc::new(Outcome::new(&self.batch, &spec));
+        self.spec = spec;
+        self
+    }
+
+    fn fill(&self, [name, ext, search, replace]: [&str; 4], numbers: [i64; 3], cx: &mut Context<Self>) {
+        let [start, step, digits] = &numbers.map(|n| n.to_string());
+        for (input, text) in self.fields.iter().zip([name, ext, start, step, digits, search, replace]) {
             input.update(cx, |input, cx| input.set_text(text, 0..text.len(), cx));
         }
+    }
+
+    fn save_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (app, spec) = (Commander::handle(cx), self.spec.clone());
+        window.defer(cx, move |window, cx| {
+            app.update(cx, |app, cx| {
+                let title = pick("이름 변경 프리셋 저장", "Save as a rename preset");
+                app.open_modal(window, cx, |window, cx| {
+                    PromptDialog::new(title.into(), "rule.name", pick("저장", "Save").into(), window, cx).on_submit(
+                        move |name, app, _, cx| {
+                            let preset = rules::Rule::new(name, rules::Kind::Rename { spec: spec.clone() });
+                            let saved = rules::save(&app.data_dir, preset);
+                            if saved.is_ok() {
+                                let text = "프리셋을 저장했습니다. \"저장한 규칙\"에서 쓸 수 있습니다.";
+                                app.say(pick(text, "Saved. It is among the saved rules."), false, cx);
+                            }
+                            Task::ready(saved.err().map(|e| problem(&e)))
+                        },
+                    )
+                });
+            });
+        });
+    }
+
+    /// Fills in a rule that a model wrote.
+    pub fn apply(&mut self, rule: &Rule, cx: &mut Context<Self>) {
+        self.fill([&rule.name_mask, &rule.ext_mask, &rule.search, &rule.replace], [rule.start, rule.step, rule.digits], cx);
         self.spec.regex = rule.regex;
         self.spec.case_sensitive = rule.case_sensitive;
         self.spec.include_ext = rule.include_ext;
@@ -803,6 +844,7 @@ impl Modal for MultiRenameDialog {
         if self.ai {
             stops.push(self.buttons[2].clone());
         }
+        stops.push(self.buttons[3].clone());
         stops
     }
 
@@ -861,6 +903,7 @@ impl Modal for MultiRenameDialog {
         let next = cx.listener(|this, _: &Press, window, cx| this.next(window, cx));
         let cancel = cx.listener(|_, _: &Press, _, cx| cx.emit(DismissEvent));
         let ask = cx.listener(|this, _: &Press, window, cx| this.ask_ai(window, cx));
+        let preset = cx.listener(|this, _: &Press, window, cx| this.save_preset(window, cx));
         let row = div()
             .flex()
             .flex_1()
@@ -870,6 +913,7 @@ impl Modal for MultiRenameDialog {
                 let label = pick("AI로 규칙 만들기", "Make a rule with AI");
                 el.child(button("ask", label, Kind::Normal, false, &self.buttons[2], ask))
             })
+            .child(button("preset", pick("프리셋 저장", "Save preset"), Kind::Normal, out.bad_regex, &self.buttons[3], preset))
             .child(cut(info).flex_1().when(warn, |el| el.text_color(theme().bad)))
             .child(button("next", t("mr.next"), Kind::Primary, !out.can_go(), &self.buttons[0], next))
             .child(button("cancel", t("btn.cancel"), Kind::Normal, false, &self.buttons[1], cancel));

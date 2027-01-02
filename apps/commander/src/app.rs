@@ -72,8 +72,12 @@ pub struct Commander {
     pub search: Option<Entity<crate::features::search::SearchDialog>>,
     /// Finding documents by meaning.
     pub meaning: crate::features::meaning::Meaning,
+    /// AI agents of other programs, and the plans they submit.
+    pub agents: crate::features::agents::Agents,
+    /// The last plan that was run from the preview, to make a rule of.
+    pub last_plan: Option<cmdr_core::Plan>,
     /// The rows of the plan preview, then the buttons below them.
-    pub plan_focus: [FocusHandle; 5],
+    pub plan_focus: [FocusHandle; 6],
     /// The column being resized, and its width plus the mouse position when that began.
     pub resizing: Option<(SortKey, Pixels)>,
     /// Where a Shift+click range starts.
@@ -197,6 +201,8 @@ impl Commander {
             queue: crate::features::queue::Queue::new(cx),
             search: None,
             meaning: Default::default(),
+            agents: crate::features::agents::Agents::new(&data_dir, saved.ai.offline, cx),
+            last_plan: None,
             plan_focus: std::array::from_fn(|_| cx.focus_handle()),
             resizing: None,
             anchor: 0,

@@ -21,7 +21,7 @@ pub struct AskAiDialog {
     input: Entity<TextInput>,
     problem: Option<String>,
     submit: std::rc::Rc<Submit>,
-    tasks: [FocusHandle; 3],
+    tasks: [FocusHandle; 4],
     /// Next, cancel.
     focus: [FocusHandle; 2],
     _changed: Subscription,
@@ -33,6 +33,7 @@ impl Task {
             Self::Tidy => pick("정리 계획", "Tidy-up plan"),
             Self::Select => pick("조건으로 선택", "Selection"),
             Self::Rename => pick("이름 변경 규칙", "Rename rule"),
+            Self::Documents => pick("문서 요약·질문", "Documents"),
         }
     }
 
@@ -49,6 +50,10 @@ impl Task {
             Self::Rename => pick(
                 "선택한 항목에 쓸 이름 변경 규칙을 만듭니다. 항목 이름을 최대 20개까지 예로 보냅니다. 예: 수정한 날짜를 앞에 붙이고 공백은 밑줄로",
                 "Makes a rename rule for the selected items. Up to 20 names are sent as examples. Example: put the date first and use _ for spaces",
+            ),
+            Self::Documents => pick(
+                "선택한 문서(최대 10개)의 본문을 보내 요약하거나 질문에 답합니다. 이 컴퓨터 밖으로 보낼 때는 먼저 내용을 보여 줍니다. 예: 세 문서의 차이를 설명해 줘",
+                "Sends the text of the selected documents (at most 10) for a summary or an answer. You see it first if it leaves this computer. Example: how do these three differ?",
             ),
         }
     }
@@ -143,7 +148,7 @@ impl Modal for AskAiDialog {
                 this.input.read(cx).focus.clone().focus(window, cx);
                 cx.notify();
             });
-            button(["ask-tidy", "ask-select", "ask-rename"][i], task.label(), kind, false, &self.tasks[i], choose)
+            button(["ask-tidy", "ask-select", "ask-rename", "ask-documents"][i], task.label(), kind, false, &self.tasks[i], choose)
                 .role(Role::RadioButton)
                 .aria_selected(on)
         });

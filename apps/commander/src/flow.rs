@@ -207,6 +207,8 @@ impl Commander {
                     return;
                 }
                 this.focus_main(window, cx);
+                this.agent_plan_started(&plan.id);
+                this.keep_for_rule(&plan);
                 this.execute(plan, None, window, cx);
             })
             .ok();

@@ -5,16 +5,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use cmdr_ai::documents::{self, Answered, MOST_DOCUMENTS};
 use cmdr_ai::rename::Rule;
 use cmdr_ai::select::Conditions;
 use cmdr_ai::tidy::{Job, MAX_ITEMS, Tidied};
 use cmdr_ai::{Client, Error, Reach, Request, Secret, Service, log, rename, select};
-use cmdr_core::Cancel;
+use cmdr_core::{Cancel, Entry, is_online_only, is_protected};
 use futures::channel::oneshot;
-use gpui::{Context, DismissEvent, WeakEntity, Window};
+use gpui::{AppContext, Context, DismissEvent, WeakEntity, Window};
 
 use crate::app::Commander;
 use crate::commands::Command;
+use crate::dialogs::ai_answer::AnswerDialog;
 use crate::dialogs::ai_ask::AskAiDialog;
 use crate::dialogs::ai_send::{ConsentDialog, WaitDialog};
 use crate::dialogs::ai_settings::AiSettingsDialog;
@@ -25,6 +27,7 @@ use crate::i18n::{Lang, lang, pick, t};
 use crate::matching::fuzzy;
 use crate::paths::dirname;
 use crate::state::ai::{Purpose, error_text};
+use crate::state::reader;
 use crate::ui::modal::Modal;
 use crate::ui::picker::{PickItem, Picker};
 
@@ -37,6 +40,9 @@ pub const COMMANDS: &[Command] = &[
     }),
     Command::new("ai.rename", ("AI로 이름 변경 규칙 만들기", "Make a rename rule with AI"), &[], |app, w, cx| {
         app.ask_dialog(Task::Rename, w, cx);
+    }),
+    Command::new("ai.documents", ("AI로 문서 요약·질문", "Summaries and questions about documents"), &[], |app, w, cx| {
+        app.ask_dialog(Task::Documents, w, cx);
     }),
     Command::new("ai.settings", ("AI 연결 설정", "AI connection settings"), &[], |app, w, cx| {
         let settings = app.ai.clone();
@@ -51,10 +57,11 @@ pub enum Task {
     Tidy,
     Select,
     Rename,
+    Documents,
 }
 
 impl Task {
-    pub const ALL: [Self; 3] = [Self::Tidy, Self::Select, Self::Rename];
+    pub const ALL: [Self; 4] = [Self::Tidy, Self::Select, Self::Rename, Self::Documents];
 
     /// "선택: 이번 달 PDF" in the command line. Without such a word it is a plan.
     fn parse(typed: &str) -> (Self, &str) {
@@ -66,6 +73,8 @@ impl Task {
             (Self::Select, rest)
         } else if let Some(rest) = word(&["이름", "rename"]) {
             (Self::Rename, rest)
+        } else if let Some(rest) = word(&["요약", "질문", "문서", "ask"]) {
+            (Self::Documents, rest)
         } else {
             (Self::Tidy, typed.trim())
         }
@@ -77,12 +86,14 @@ pub enum Work {
     Tidy(Job),
     Select { request: String },
     Rename { request: String, examples: Vec<String>, all: usize },
+    Documents(documents::Job),
 }
 
 enum Answer {
     Plan(Tidied),
     Conditions(Conditions),
     Rule(Rule),
+    Documents(Answered),
 }
 
 impl Work {
@@ -91,15 +102,17 @@ impl Work {
             Self::Tidy(job) => job.request(),
             Self::Select { request } => select::request(request),
             Self::Rename { request, examples, .. } => rename::request(request, examples),
+            Self::Documents(job) => job.request(),
         }
     }
 
-    /// Items whose names are sent.
+    /// Items whose names are sent, and of documents the texts.
     fn items(&self) -> usize {
         match self {
             Self::Tidy(job) => job.len(),
             Self::Select { .. } => 0,
             Self::Rename { examples, .. } => examples.len(),
+            Self::Documents(job) => job.len(),
         }
     }
 
@@ -119,6 +132,26 @@ impl Work {
             (Self::Select { .. }, Lang::En) => ("the request and today's date".into(), "all items, including their names".into()),
             (Self::Rename { all, .. }, Lang::Ko) => (format!("요청 문장, 예로 쓸 항목 이름 {n}개"), format!("나머지 항목 {}개", all - n)),
             (Self::Rename { all, .. }, Lang::En) => (format!("the request and {n} names as examples"), format!("the other {} items", all - n)),
+            (Self::Documents(job), lang) => {
+                let (size, short) = (group(job.characters() as u64), job.shortened());
+                let mut what = match lang {
+                    Lang::Ko => format!("요청 문장, 문서 {n}개의 이름과 본문 {size}자"),
+                    Lang::En => format!("the request, and names and text of {n} documents ({size} characters)"),
+                };
+                if short > 0 {
+                    what += pick(&format!(" ({short}개는 앞부분만)"), &format!(" (only the beginning of {short})"));
+                }
+                let left = pick("글이 없거나 읽을 수 없는 파일, 폴더, 숨긴 항목, 보호 대상", "without readable text, folders, hidden, protected");
+                (what, pick(&format!("{}개 ({left})", job.left_out), &format!("{} ({left})", job.left_out)).to_string())
+            }
+        }
+    }
+
+    /// What to know before agreeing.
+    pub fn note(&self) -> &'static str {
+        match self {
+            Self::Documents(_) => pick("선택한 문서의 본문을 보냅니다. 전체 경로는 보내지 않습니다.", "The text of the selected documents is sent. Full paths are not."),
+            _ => pick("파일 내용과 전체 경로는 보내지 않습니다.", "File contents and full paths are not sent."),
         }
     }
 
@@ -137,6 +170,7 @@ impl Work {
                 "받은 규칙을 \"여러 이름 바꾸기\" 창에 채웁니다. 이름은 바로 바뀌지 않습니다.",
                 "The rule is filled in the multi-rename dialog. Nothing is renamed yet.",
             ),
+            Self::Documents(_) => pick("받은 답변을 창에 보여 줍니다. 파일은 바뀌지 않습니다.", "The answer is shown in a dialog. No file changes."),
         }
     }
 
@@ -145,6 +179,7 @@ impl Work {
             Self::Tidy(job) => job.plan(answer).map(Answer::Plan),
             Self::Select { .. } => select::conditions(answer).map(Answer::Conditions),
             Self::Rename { .. } => rename::rule(answer).map(Answer::Rule),
+            Self::Documents(job) => job.answer(answer).map(Answer::Documents),
         }
     }
 }
@@ -232,8 +267,8 @@ impl Commander {
     ) -> Result<(), String> {
         let service = self.ai.service(Purpose::Chat).map_err(|e| error_text(&e))?;
         if task != Task::Select && self.tab().archive().is_some() {
-            let text = "압축 파일 안의 항목은 바꿀 수 없습니다.";
-            return Err(pick(text, "Nothing inside an archive can be changed.").into());
+            let text = "압축 파일 안에서는 사용할 수 없습니다.";
+            return Err(pick(text, "This does not work inside an archive.").into());
         }
         let mut renaming = renaming;
         let work = match task {
@@ -253,14 +288,82 @@ impl Commander {
                 renaming.get_or_insert(Renaming { batch, dialog: None });
                 Work::Rename { request: request.into(), examples, all }
             }
+            Task::Documents => return self.read_documents(request.into(), service, window, cx),
         };
-        let ask = Ask { work, service, renaming };
+        self.offer(Ask { work, service, renaming }, window, cx);
+        Ok(())
+    }
+
+    /// Sends a request, after asking if it leaves this computer.
+    fn offer(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
         if ask.service.address.reach == Reach::ThisComputer {
             self.send(ask, window, cx);
         } else {
             // Shows what would be sent.
             self.open_modal(window, cx, |_, cx| ConsentDialog::for_request(ask, cx));
         }
+    }
+
+    /// Reads the selected documents and offers a request with their texts.
+    fn read_documents(
+        &mut self,
+        request: String,
+        service: Service,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let items = self.tab().targets();
+        let all = items.len();
+        let usable = |e: &Entry| !e.is_dir && !e.is_symlink && !e.hidden && !is_protected(Path::new(&e.path));
+        let items: Vec<_> = items.into_iter().filter(usable).collect();
+        if items.is_empty() {
+            return Err(no_text());
+        }
+        if items.len() > MOST_DOCUMENTS {
+            return Err(match lang() {
+                Lang::Ko => format!("문서가 {}개입니다. {MOST_DOCUMENTS}개 이하로 선택하세요.", items.len()),
+                Lang::En => format!("{} documents. Select at most {MOST_DOCUMENTS}.", items.len()),
+            });
+        }
+        let (cancel, done) = (Cancel::default(), Arc::new(AtomicUsize::new(0)));
+        let dialog = self.open_modal(window, cx, |_, cx| WaitDialog::reading(items.len(), done.clone(), cx));
+        let asked = cancel.clone();
+        cx.subscribe(&dialog, move |this, _, _: &DismissEvent, cx| {
+            asked.request();
+            this.say(error_text(&Error::Cancelled), false, cx);
+        })
+        .detach();
+        let stop = cancel.clone();
+        let texts = cx.background_spawn(async move {
+            let mut texts = Vec::new();
+            for e in items {
+                let path = Path::new(&e.path);
+                // Reading a file that is only in the cloud would download it.
+                let here = std::fs::metadata(path).is_ok_and(|meta| !is_online_only(&meta));
+                if here && !stop.requested() && let Ok(Some(text)) = reader::read_any(path, &stop) {
+                    texts.push((e.name, text));
+                }
+                done.fetch_add(1, Ordering::Relaxed);
+            }
+            texts
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let texts = texts.await;
+            this.update_in(cx, |this, window, cx| {
+                if cancel.requested() {
+                    return;
+                }
+                this.close_modal(dialog.entity_id(), window, cx);
+                if texts.is_empty() {
+                    return this.say(no_text(), true, cx);
+                }
+                let left_out = all - texts.len();
+                let work = Work::Documents(documents::Job::new(&request, texts, left_out));
+                this.offer(Ask { work, service, renaming: None }, window, cx);
+            })
+            .ok();
+        })
+        .detach();
         Ok(())
     }
 
@@ -298,6 +401,7 @@ impl Commander {
             this.say(error_text(&Error::Cancelled), false, cx);
         })
         .detach();
+        let from = format!("{}, {}", service.address.host(), service.model);
         let client = Client { offline: self.ai.offline };
         let (keys, dir, stop) = (self.keys.clone(), self.data_dir.clone(), cancel.clone());
         let (reply, answer) = oneshot::channel();
@@ -319,6 +423,9 @@ impl Commander {
                     Ok(Answer::Plan(tidied)) => this.show_plan(tidied, window, cx),
                     Ok(Answer::Conditions(found)) => this.show_conditions(&found, window, cx),
                     Ok(Answer::Rule(rule)) => this.show_rule(rule, renaming, window, cx),
+                    Ok(Answer::Documents(answer)) => {
+                        this.open_modal(window, cx, |_, cx| AnswerDialog::new(answer, from, cx));
+                    }
                     // The status line is behind the dialog that asked.
                     Err(e) if !this.modals.is_empty() => {
                         let title = pick("AI 요청을 처리하지 못했습니다", "The AI request failed");
@@ -370,6 +477,11 @@ impl Commander {
             }
         }
     }
+}
+
+fn no_text() -> String {
+    let text = "글을 읽을 수 있는 문서를 선택하세요. 숨긴 항목, 보호 대상, 온라인 전용 파일은 읽지 않습니다.";
+    pick(text, "Select documents with text. Hidden, protected and online-only files are not read.").into()
 }
 
 fn nothing_to_send() -> String {
@@ -447,6 +559,7 @@ mod tests {
     fn the_first_word_says_what_is_asked_for() {
         assert_eq!(Task::parse("선택: 이번 달 PDF"), (Task::Select, "이번 달 PDF"));
         assert_eq!(Task::parse("Rename : date: first"), (Task::Rename, "date: first"));
+        assert_eq!(Task::parse("요약: 세 문서의 차이"), (Task::Documents, "세 문서의 차이"));
         assert_eq!(Task::parse("이름 순서대로 폴더로 나눠 줘"), (Task::Tidy, "이름 순서대로 폴더로 나눠 줘"));
         assert_eq!(Task::parse("선택한 파일 정리: 월별로"), (Task::Tidy, "선택한 파일 정리: 월별로"));
         assert_eq!(Task::parse(" "), (Task::Tidy, ""));

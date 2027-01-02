@@ -28,6 +28,7 @@ pub use listing::{
     archived_size, home_dir, is_cloud_only as is_online_only, list_dir, read_archived,
     read_online_preview, read_text_preview, roots, single_item,
 };
+pub use paths::canonicalize;
 pub use policy::is_protected;
 pub use search::{Found, Line, Query, Tally, search};
 pub use types::*;

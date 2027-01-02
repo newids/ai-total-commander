@@ -6,6 +6,7 @@ pub mod layout;
 pub mod preview;
 pub mod queue;
 pub mod reader;
+pub mod rules;
 pub mod saved;
 pub mod tab;
 pub mod tree;

@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 cmdr-ai = { path = "../../crates/ai" }
 cmdr-index = { path = "../../crates/index" }
+cmdr-mcp = { path = "../../crates/mcp" }
 cmdr-core = { path = "../../crates/core" }
 futures = "0.3"
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }

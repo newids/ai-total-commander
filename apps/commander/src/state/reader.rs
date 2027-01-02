@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use cmdr_core::Cancel;
-use cmdr_index::{document, is_plain};
+use cmdr_core::{Cancel, read_text_preview};
+use cmdr_index::{document, is_document, is_plain};
 
 pub const ARGUMENT: &str = "--read-text";
 /// Before the text, because the parser for PDF prints remarks of its own.
@@ -62,6 +62,15 @@ pub fn read(path: &Path, cancel: &Cancel) -> io::Result<Option<String>> {
         return Err(io::ErrorKind::Other.into());
     }
     Ok(if status.success() { after_mark(&bytes) } else { None })
+}
+
+/// The text of any file with text in it: documents, and also source code and the like.
+pub fn read_any(path: &Path, cancel: &Cancel) -> io::Result<Option<String>> {
+    if is_document(&path.file_name().unwrap_or_default().to_string_lossy()) {
+        return read(path, cancel);
+    }
+    let text = read_text_preview(&path.to_string_lossy(), 1024 * 1024).map_err(io::Error::other)?;
+    Ok((!text.binary && !text.text.trim().is_empty()).then_some(text.text))
 }
 
 fn after_mark(bytes: &[u8]) -> Option<String> {
