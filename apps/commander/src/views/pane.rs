@@ -4,7 +4,7 @@ use gpui::{
 
 use crate::app::{Commander, Side, side_name};
 use crate::format::format_size;
-use crate::i18n::{t, tf};
+use crate::i18n::{pick, t, tf};
 use crate::icons::icon;
 use crate::paths::basename;
 use crate::state::layout::LIST_MIN;
@@ -32,7 +32,12 @@ impl Commander {
             .bg(c.panel)
             .border_1()
             .border_color(if self.active == side && !self.in_side_pane(window) { c.accent } else { c.line })
-            .child(self.render_tabs(side, cx))
+            // The linked list looks different as a whole, not only by its title.
+            .when(self.is_linked(side), |el| el.border_dashed())
+            .child(match self.is_linked(side) {
+                true => self.render_linked_head(cx).into_any_element(),
+                false => self.render_tabs(side, cx).into_any_element(),
+            })
             .child(self.render_path(side, cx))
             .children(self.render_error(side, cx))
             .child(self.render_list(side, cx))
@@ -110,6 +115,74 @@ impl Commander {
                 }
                 this.activate(side, window, cx);
             })))
+            .when(self.layout.modular && side == 1, |el| el.child(div().flex_1()).child(self.render_kind(cx)))
+    }
+
+    /// The title of the linked list, in place of tabs: what it is and whose folder it shows.
+    fn render_linked_head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = theme();
+        let tab = self.panes[1].tab();
+        let text = if tab.listing.is_some() {
+            format!("{}: {}", pick("파일목록1의 폴더", "Folder in the first list"), basename(&tab.path))
+        } else {
+            pick("파일목록1의 폴더", "Folder in the first list").to_string()
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .pl(px(8.))
+            .bg(c.cursor)
+            .child(icon("link", 14., c.accent))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c.accent)
+                    .child(pick("연결 목록", "Linked list")),
+            )
+            .child(cut(text).flex_1().text_color(c.dim))
+            .child(self.render_kind(cx))
+    }
+
+    /// Which of the two lists is shown in the second place, and the way to the other one.
+    fn render_kind(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let c = theme();
+        let choice = |linked: bool| {
+            let on = self.layout.linked == linked;
+            let label = if linked { pick("연결", "Linked") } else { pick("독립", "Independent") };
+            div()
+                .id(label)
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .flex()
+                .items_center()
+                .h_full()
+                .px(px(8.))
+                .text_color(if on { c.accent_text } else { c.dim })
+                .when(on, |el| el.bg(c.accent).font_weight(FontWeight::SEMIBOLD))
+                .child(label)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |this, _, window, cx| this.set_linked(linked, window, cx)))
+        };
+        div()
+            .id("list-kind")
+            .role(Role::RadioGroup)
+            .aria_label(pick("파일목록2의 종류", "Kind of the second list"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(20.))
+            .mx(px(4.))
+            .border_1()
+            .border_color(c.field_line)
+            .rounded(px(3.))
+            .overflow_hidden()
+            .text_size(px(12.))
+            .child(choice(false))
+            .child(choice(true))
     }
 
     fn render_path(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -124,11 +197,13 @@ impl Commander {
             .border_b_1()
             .border_color(c.line)
             .when(self.active == side, |el| el.bg(c.cursor))
-            .child(icon_button("drive", 14.).id("drives").on_click(cx.listener(move |this, _, window, cx| {
-                if this.preview.is_none() && !this.busy {
-                    this.pick_root(side, window, cx);
-                }
-            })))
+            .when(!self.is_linked(side), |el| {
+                el.child(icon_button("drive", 14.).id("drives").on_click(cx.listener(move |this, _, window, cx| {
+                    if this.preview.is_none() && !this.busy {
+                        this.pick_root(side, window, cx);
+                    }
+                })))
+            })
             .map(|el| match edit {
                 Some(edit) => el.child(
                     div()
@@ -150,7 +225,7 @@ impl Commander {
                         .min_w_0()
                         .px(px(6.))
                         .truncate()
-                        .cursor_text()
+                        .when(!self.is_linked(side), |el| el.cursor_text())
                         .child(self.panes[side].tab().path.clone())
                         .on_click(cx.listener(move |this, _, window, cx| this.edit_path(side, window, cx))),
                 ),
@@ -207,6 +282,8 @@ impl Commander {
         let left = if count > 0 {
             let text = tf("status.selected", &[("n", count.into()), ("size", format_size(bytes).into())]);
             div().font_weight(FontWeight::BOLD).child(text)
+        } else if self.is_linked(side) && tab.listing.is_none() {
+            div()
         } else if !tab.filter().is_empty() {
             let total = tab.dirs + tab.files;
             div().child(tf("status.shown", &[("n", tab.visible_len().into()), ("total", total.into())]))

@@ -6,7 +6,7 @@ use gpui::{
 
 use crate::app::{Commander, Side};
 use crate::format::{format_date, format_size};
-use crate::i18n::{t, tf};
+use crate::i18n::{pick, t, tf};
 use crate::icons::icon;
 use crate::paths::split_ext;
 use crate::sort::SortKey;
@@ -61,6 +61,13 @@ impl Commander {
             )
             .child(self.render_head(side, cx))
             .child(rows)
+            .when(self.is_linked(side) && tab.listing.is_none() && !tab.loading, |el| {
+                let text = pick(
+                    "파일목록1에서 폴더에 커서를 두면 그 안의 내용이 여기에 나옵니다.",
+                    "Put the cursor of the first list on a folder to see what is in it here.",
+                );
+                el.child(div().absolute().top(px(40.)).left(px(24.)).right(px(24.)).text_color(c.dim).child(text))
+            })
             .when(empty, |el| {
                 el.child(div().absolute().top(px(60.)).left(px(24.)).right(px(24.)).text_color(c.dim).child(note))
             })

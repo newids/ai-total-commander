@@ -17,6 +17,7 @@ use crate::paths::{basename, dirname, resolve_path};
 use crate::sort::{SortKey, sort_entries};
 use crate::state::file_preview::{Content, PreviewTab, StopOnDrop, Subject, load, measure};
 use crate::state::layout::{Edge, Forced, Layout, Shown, ViewMode, active_list, remember};
+use crate::state::tab::{Load, Pane, Tab};
 use crate::state::tree::{FolderTree, folders};
 use crate::ui::picker::{PickItem, Picker};
 
@@ -55,10 +56,11 @@ pub const COMMANDS: &[Command] = &[
     Command::new("layout.gallery", ("보기: 갤러리", "View: gallery"), &["Ctrl+4"], |app, _, cx| {
         app.say(pick("갤러리 보기는 프로토타입에 없습니다.", "The prototype has no gallery view."), false, cx);
     }),
-    Command::new("layout.linked", ("파일목록2 연결형/독립형 전환", "Second list: linked or independent"), &[], |app, w, cx| {
-        app.toggle_linked(w, cx);
+    Command::new("layout.linked", ("파일목록2: 독립 목록/연결 목록 전환", "Second list: independent or linked"), &[], |app, w, cx| {
+        app.set_linked(!app.layout.linked, w, cx);
     }),
     Command::new("layout.classic", ("기존 2패널 화면으로 돌아가기", "Back to the two-pane screen"), &[], |app, w, cx| {
+        app.set_linked(false, w, cx);
         app.layout = Layout { views: app.layout.views, ..Layout::default() };
         app.arrange(w, cx);
     }),
@@ -88,6 +90,10 @@ pub struct Panels {
     subject: Subject,
     seen_path: String,
     linked_to: String,
+    /// Gets the cursor in the linked list when it shows the next folder.
+    linked_focus: Option<String>,
+    /// The independent list while the linked one is shown.
+    pub parked: Option<Pane>,
     load: Task<()>,
     size: Option<StopOnDrop>,
 }
@@ -118,6 +124,8 @@ impl Panels {
             subject: Subject::Nothing,
             seen_path: String::new(),
             linked_to: String::new(),
+            linked_focus: None,
+            parked: None,
             load: Task::ready(()),
             size: None,
         }
@@ -211,21 +219,79 @@ impl Commander {
         self.arrange(window, cx);
     }
 
-    fn toggle_linked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows the linked or the independent list in the second place. They are two lists: the
+    /// independent one keeps its tabs and folders meanwhile.
+    pub fn set_linked(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.linked == on || self.preview.is_some() || self.busy {
+            return;
+        }
         self.enter();
-        self.layout.linked = !self.layout.linked;
-        self.panels.linked_to.clear();
+        self.layout.linked = on;
+        self.layout.list1 = true;
+        self.layout.list2 = true;
+        if on {
+            self.park();
+            self.active = 0;
+        } else if let Some(pane) = self.panels.parked.take() {
+            self.panes[1] = pane;
+            self.refresh(1, None, cx).detach();
+        }
+        self.sync_filter(1, cx);
         self.arrange(window, cx);
-        let text = if self.layout.linked {
-            pick("연결형: 파일목록2가 파일목록1의 폴더를 따라갑니다.", "Linked: the second list follows the first.")
-        } else {
-            pick("독립형: 두 목록이 각자 이동합니다.", "Independent: each list moves on its own.")
-        };
-        self.say(text, false, cx);
+    }
+
+    /// Puts an empty linked list in place of the independent one.
+    pub fn park(&mut self) {
+        let blank = self.blank_pane();
+        self.panels.parked = Some(std::mem::replace(&mut self.panes[1], blank));
+        self.panels.linked_to.clear();
+    }
+
+    fn blank_pane(&mut self) -> Pane {
+        Pane::new(vec![Tab::new(self.tab_id(), String::new(), SortKey::Name, true)], 0)
+    }
+
+    pub fn is_linked(&self, side: Side) -> bool {
+        side == 1 && self.layout.linked
+    }
+
+    /// The linked list does not go anywhere by itself. The first list goes to the folder above, with
+    /// the cursor on the wanted one, and the linked list shows that.
+    pub fn load_linked(&mut self, path: &str, focus_name: Option<String>, cx: &mut Context<Self>) -> Task<Load> {
+        self.panels.linked_focus = focus_name;
+        match dirname(path) {
+            Some(up) => self.load(0, up.into(), Some(basename(path).into()), cx),
+            None => self.load(0, path.into(), None, cx),
+        }
+    }
+
+    fn follow_link(&mut self, cx: &mut Context<Self>) {
+        let first = self.panes[0].tab();
+        if !self.layout.linked || !self.panels.shown.lists[1] || first.loading || first.listing.is_none() {
+            return;
+        }
+        match first.current().filter(|e| e.is_dir).map(|e| e.path.clone()) {
+            Some(path) if path != self.panels.linked_to => {
+                self.panels.linked_to.clone_from(&path);
+                let focus = self.panels.linked_focus.take();
+                self.load_tab(1, self.panes[1].tab().id, path, focus, cx).detach();
+            }
+            // On a file there is no folder to show, and an old one would mislead.
+            None if self.active == 0 && !self.panels.linked_to.is_empty() => {
+                self.panels.linked_to.clear();
+                self.panes[1] = self.blank_pane();
+                self.sync_filter(1, cx);
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     /// Shows a list that was hidden.
     pub fn show_list(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if side == 1 {
+            self.set_linked(false, window, cx);
+        }
         if self.layout.modular && !self.panels.shown.lists[side] {
             if side == 0 { self.layout.list1 = true } else { self.layout.list2 = true }
             self.arrange(window, cx);
@@ -338,16 +404,8 @@ impl Commander {
             self.panels.subject = subject.clone();
             self.load_subject(current.clone().filter(|_| matches!(subject, Subject::One(..))), cx);
         }
-        if let Some(e) = current.filter(|e| e.is_dir)
-            && self.layout.linked
-            && self.active == 0
-            && self.panels.shown.lists[1]
-            && self.preview.is_none()
-            && !self.busy
-            && e.path != self.panels.linked_to
-        {
-            self.panels.linked_to.clone_from(&e.path);
-            self.load(1, e.path, None, cx).detach();
+        if self.preview.is_none() && !self.busy {
+            self.follow_link(cx);
         }
     }
 
@@ -662,9 +720,17 @@ impl Commander {
 
     // ---- copying with one list ----
 
-    /// With the other list hidden nobody sees where files would go, so the folder is asked for.
+    /// Whether the other list shows a folder that files can go to. The linked list shows what is
+    /// under the cursor, often the very folder to be copied.
+    pub fn has_target(&self) -> bool {
+        self.panels.shown.lists[self.other()] && !self.is_linked(self.other())
+    }
+
+    /// Without a folder to go to in the other list, the person is asked for one.
     pub fn transfer_to(&mut self, kind: OpKind, items: Vec<Entry>, window: &mut Window, cx: &mut Context<Self>) {
-        let start = self.panes[self.other()].tab().path.clone();
+        let linked = self.is_linked(self.other());
+        let other = self.panels.parked.as_ref().filter(|_| linked).unwrap_or(&self.panes[self.other()]);
+        let start = other.tab().path.clone();
         let (base, home) = (self.tab().path.clone(), self.home.clone());
         let n = items.len();
         let (title, ok) = if kind == OpKind::Copy {
@@ -674,7 +740,14 @@ impl Commander {
         };
         self.open_modal(window, cx, |window, cx| {
             crate::dialogs::prompt::PromptDialog::new(title.into(), "transfer.target", ok.into(), window, cx)
-                .context(pick(&format!("항목 {n}개"), &format!("{n} items")).to_string())
+                .context(match linked {
+                    true => pick(
+                        &format!("항목 {n}개. 연결 목록은 대상이 되지 않으므로 폴더를 확인해 주세요."),
+                        &format!("{n} items. The linked list is not a target, so please check the folder."),
+                    )
+                    .to_string(),
+                    false => pick(&format!("항목 {n}개"), &format!("{n} items")).to_string(),
+                })
                 .value(&start, cx)
                 .on_submit(move |typed, _, window, cx| {
                     let dir = resolve_path(&base, typed.trim(), &home);

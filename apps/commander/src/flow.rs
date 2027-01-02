@@ -450,7 +450,7 @@ impl Commander {
     /// Copies or moves the targets to the folder shown in the other pane.
     pub fn transfer(&mut self, kind: OpKind, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.tab().targets();
-        if !items.is_empty() && !self.panels.shown.lists[self.other()] {
+        if !items.is_empty() && !self.has_target() {
             return self.transfer_to(kind, items, window, cx);
         }
         // The other pane may show an error over its last good listing; that listing is the target.

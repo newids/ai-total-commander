@@ -18,6 +18,8 @@ const NAME_MIN: f32 = 120.;
 /// Below this width of the window the file preview folds, and below the other one the navigation.
 const FOLD_PREVIEW: f32 = 1100.;
 const FOLD_NAV: f32 = 900.;
+/// The sidebar (bar and tree together) and the properties take at most this part of the window.
+const SIDE_MAX: f32 = 0.3;
 const KEEP: usize = 10;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -49,7 +51,8 @@ pub struct Layout {
     pub nav: bool,
     pub tree: bool,
     pub props: bool,
-    /// The second list follows the folder under the cursor of the first.
+    /// The linked list is shown in place of the independent one: what is in the folder under the
+    /// cursor of the first list.
     pub linked: bool,
     pub tree_width: f32,
     pub preview_width: f32,
@@ -99,6 +102,9 @@ pub struct Shown {
     pub props: bool,
     /// Of each list.
     pub list_width: f32,
+    /// The saved widths as far as the window allows them.
+    pub tree_width: f32,
+    pub props_width: f32,
 }
 
 impl Layout {
@@ -132,9 +138,20 @@ impl Layout {
 
     fn fit(&self, window: f32, plan: bool, nav: bool, props: bool, forced: Forced) -> Shown {
         let inner = window - 2. * GAP;
+        let tree_width = limit(Edge::Tree, self.tree_width, window);
+        let props_width = limit(Edge::Props, self.props_width, window);
         if !self.modular {
             let list_width = (inner - GAP) / 2.;
-            return Shown { lists: [true; 2], preview: false, nav: false, tree: false, props: false, list_width };
+            return Shown {
+                lists: [true; 2],
+                preview: false,
+                nav: false,
+                tree: false,
+                props: false,
+                list_width,
+                tree_width,
+                props_width,
+            };
         }
         let mut lists = if plan { [true; 2] } else { [self.list1, self.list2] };
         let only_preview = lists == [false; 2] && self.preview;
@@ -145,14 +162,14 @@ impl Layout {
         let nav = self.nav && nav;
         let tree = nav && self.tree;
         let mut left = inner;
-        for (shown, width) in [(nav, BAR), (tree, self.tree_width), (preview, self.preview_width), (props, self.props_width)] {
+        for (shown, width) in [(nav, BAR), (tree, tree_width), (preview, self.preview_width), (props, props_width)] {
             if shown {
                 left -= width + GAP;
             }
         }
         let n = lists.iter().filter(|&&on| on).count() as f32;
         let list_width = if n == 0. { 0. } else { ((left - GAP * (n - 1.)) / n).max(LIST_MIN) };
-        Shown { lists, preview, nav, tree, props, list_width }
+        Shown { lists, preview, nav, tree, props, list_width, tree_width, props_width }
     }
 
     pub fn width_mut(&mut self, edge: Edge) -> &mut f32 {
@@ -163,18 +180,23 @@ impl Layout {
         }
     }
 
-    pub fn set_width(&mut self, edge: Edge, width: f32) {
-        let min = match edge {
-            Edge::Tree => 140.,
-            Edge::Preview => 160.,
-            Edge::Props => 180.,
-        };
-        *self.width_mut(edge) = width.clamp(min, 900.);
+    pub fn set_width(&mut self, edge: Edge, width: f32, window: f32) {
+        *self.width_mut(edge) = limit(edge, width, window);
     }
 
     pub fn reset_width(&mut self, edge: Edge) {
         *self.width_mut(edge) = *Self::default().width_mut(edge);
     }
+}
+
+/// The width a pane may have in a window.
+fn limit(edge: Edge, width: f32, window: f32) -> f32 {
+    let (min, max) = match edge {
+        Edge::Tree => (140., window * SIDE_MAX - BAR - GAP),
+        Edge::Preview => (160., 900.),
+        Edge::Props => (180., window * SIDE_MAX),
+    };
+    width.clamp(min, max.max(min))
 }
 
 /// Puts a path at the front of a list of recent ones.
@@ -275,6 +297,23 @@ mod tests {
         assert_eq!(hidden(300.), (true, false, false));
         assert_eq!(hidden(220.), (true, true, false));
         assert_eq!(hidden(LIST_MIN), (true, true, true));
+    }
+
+    #[test]
+    fn side_panes_take_at_most_30_percent() {
+        for window in [640., 900., 1280., 2560.] {
+            let mut l = preset(1);
+            l.set_width(Edge::Tree, 5000., window);
+            l.set_width(Edge::Props, 5000., window);
+            let s = l.shown(window, false, false, Forced::default());
+            assert!(BAR + GAP + s.tree_width <= window * 0.3 + 0.01, "sidebar at {window}");
+            assert!(s.props_width <= window * 0.3 + 0.01, "properties at {window}");
+        }
+        // Set in a large window, then shown in a small one and again in the large one.
+        let mut l = preset(1);
+        l.set_width(Edge::Props, 700., 2560.);
+        assert_eq!(at(&l, 1000.).props_width, 300.);
+        assert_eq!(at(&l, 2560.).props_width, 700.);
     }
 
     #[test]

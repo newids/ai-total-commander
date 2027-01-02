@@ -31,8 +31,11 @@ are as before.
 - `state/tree.rs`, `state/file_preview.rs`: the folder tree and the file preview. `Commander::preview`
   and `state/preview.rs` are the *plan* preview.
 - `views/nav.rs`, `views/preview_pane.rs`: drawing. `views/mod.rs` puts the panes together.
-- `panels.shown.lists` tells which lists are visible. Never send files to `other()` without it:
-  `transfer` asks for the folder when the other list is hidden.
+- The second place shows one of two lists: the independent one, or the linked one
+  (`is_linked(side)`), which shows the folder under the cursor of the first. Meanwhile the
+  independent list waits in `panels.parked`, and that is what gets saved.
+- Never send files to `other()` without `has_target()`: the other list may be hidden or linked.
+  `transfer` then asks for the folder.
 - In the tree view a tab's entries include those of opened folders, so `targets()` may span folders.
   A feature that needs one folder calls `one_folder`.
 

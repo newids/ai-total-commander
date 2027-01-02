@@ -62,9 +62,9 @@ impl Render for Commander {
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.resizing = None))
             })
             .when(self.panels.drag.is_some(), |el| {
-                el.on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                el.on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
                     if e.dragging() {
-                        this.drag_edge(e.position.x, cx);
+                        this.drag_edge(e.position.x, window, cx);
                     } else {
                         this.panels.drag = None;
                     }
@@ -132,7 +132,11 @@ impl Commander {
                     if e.click_count == 2 {
                         this.layout.reset_width(edge);
                     } else {
-                        let width = *this.layout.width_mut(edge);
+                        let width = match edge {
+                            Edge::Tree => this.panels.shown.tree_width,
+                            Edge::Preview => this.layout.preview_width,
+                            Edge::Props => this.panels.shown.props_width,
+                        };
                         this.panels.drag = Some((edge, e.position.x, width));
                     }
                     window.prevent_default();

@@ -98,7 +98,7 @@ impl Commander {
         theme::apply(saved.theme, window.appearance());
 
         let home = home_dir();
-        let active = saved.active.min(1);
+        let active = if saved.layout.linked { 0 } else { saved.active.min(1) };
         let mut next_tab = 0;
         let mut pane = |side: Side| {
             let old = saved.panes.get(side).filter(|p| !p.tabs.is_empty()).cloned();
@@ -176,11 +176,17 @@ impl Commander {
             next_tab,
             _subscriptions: subscriptions,
         };
+        if this.layout.linked {
+            this.park();
+        }
         this.measure_panes(window);
         this.active = active_list(this.active, this.panels.shown.lists);
         this.focus_main(window, cx);
         this.recover(window, cx);
         for side in [0, 1] {
+            if this.is_linked(side) {
+                continue;
+            }
             let first = this.refresh(side, None, cx);
             cx.spawn(async move |this, cx| {
                 first.await;
@@ -206,7 +212,7 @@ impl Commander {
             theme: self.theme,
             widths: self.widths,
             active: self.active,
-            panes: self.panes.iter().map(pane).collect(),
+            panes: vec![pane(&self.panes[0]), pane(self.panels.parked.as_ref().unwrap_or(&self.panes[1]))],
             window: self.window_size,
             layout: self.layout.clone(),
         }
@@ -271,6 +277,9 @@ impl Commander {
         if self.preview.as_ref().is_some_and(|p| p.side == side) {
             return;
         }
+        if self.is_linked(side) && self.panes[side].tab().listing.is_none() {
+            return self.focus_main(window, cx);
+        }
         self.active = side;
         self.focus_main(window, cx);
         cx.notify();
@@ -299,10 +308,13 @@ impl Commander {
         focus_name: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<Load> {
+        if self.is_linked(side) {
+            return self.load_linked(&path, focus_name, cx);
+        }
         self.load_tab(side, self.panes[side].tab().id, path, focus_name, cx)
     }
 
-    fn load_tab(
+    pub fn load_tab(
         &mut self,
         side: Side,
         id: u64,
@@ -342,6 +354,9 @@ impl Commander {
     /// Reloads the shown tab. When the folder itself is gone, climbs to the nearest one that opens.
     pub fn refresh(&mut self, side: Side, focus_name: Option<String>, cx: &mut Context<Self>) -> Task<()> {
         let tab = self.panes[side].tab();
+        if self.is_linked(side) && tab.listing.is_none() {
+            return Task::ready(());
+        }
         let (id, mut path) = (tab.id, tab.path.clone());
         let first = self.load_tab(side, id, path.clone(), focus_name, cx);
         cx.spawn(async move |this, cx| {
@@ -467,7 +482,16 @@ impl Commander {
         self.refresh(side, None, cx).detach();
     }
 
+    /// A number for a new tab.
+    pub fn tab_id(&mut self) -> u64 {
+        self.next_tab += 1;
+        self.next_tab
+    }
+
     pub fn new_tab(&mut self, side: Side, cx: &mut Context<Self>) {
+        if self.is_linked(side) {
+            return self.say(pick("연결 목록에는 탭이 없습니다.", "The linked list has no tabs."), false, cx);
+        }
         self.next_tab += 1;
         let pane = &mut self.panes[side];
         let old = pane.tab();
@@ -500,7 +524,7 @@ impl Commander {
         }
     }
 
-    fn sync_filter(&mut self, side: Side, cx: &mut Context<Self>) {
+    pub fn sync_filter(&mut self, side: Side, cx: &mut Context<Self>) {
         let filter = self.panes[side].tab().filter();
         self.list_inputs[side].update(cx, |input, cx| {
             if input.text() != filter {
@@ -523,6 +547,9 @@ impl Commander {
     pub fn edit_path(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.is_some() {
             return;
+        }
+        if self.is_linked(side) {
+            return self.activate(side, window, cx);
         }
         self.active = side;
         let path = self.panes[side].tab().path.clone();
@@ -721,10 +748,11 @@ impl Commander {
     }
 
     /// Drags the edge of a pane.
-    pub fn drag_edge(&mut self, x: Pixels, cx: &mut Context<Self>) {
+    pub fn drag_edge(&mut self, x: Pixels, window: &Window, cx: &mut Context<Self>) {
         let Some((edge, from, width)) = self.panels.drag else { return };
         let moved = f32::from(x - from);
-        self.layout.set_width(edge, if edge == Edge::Tree { width + moved } else { width - moved });
+        let width = if edge == Edge::Tree { width + moved } else { width - moved };
+        self.layout.set_width(edge, width, window.viewport_size().width.into());
         cx.notify();
     }
 

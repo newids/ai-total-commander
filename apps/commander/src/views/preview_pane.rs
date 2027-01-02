@@ -323,7 +323,7 @@ impl Commander {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(self.layout.props_width))
+            .w(px(self.panels.shown.props_width))
             .min_h_0()
             .bg(c.panel)
             .border_1()
