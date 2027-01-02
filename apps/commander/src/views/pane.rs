@@ -9,7 +9,7 @@ use crate::icons::icon;
 use crate::paths::basename;
 use crate::state::layout::LIST_MIN;
 use crate::theme::theme;
-use crate::ui::widgets::{cut, icon_button};
+use crate::ui::widgets::{cut, icon_button, tip};
 
 impl Commander {
     /// A pane, or the plan preview in its place.
@@ -68,6 +68,7 @@ impl Commander {
                         .id(("tab", tab.id as usize))
                         .role(Role::Tab)
                         .aria_label(tab.path.clone())
+                        .aria_selected(shown)
                         .flex()
                         .items_center()
                         .min_w_0()
@@ -157,6 +158,7 @@ impl Commander {
                 .id(label)
                 .role(Role::RadioButton)
                 .aria_label(label)
+                .aria_selected(on)
                 .flex()
                 .items_center()
                 .h_full()
@@ -230,6 +232,18 @@ impl Commander {
                         .on_click(cx.listener(move |this, _, window, cx| this.edit_path(side, window, cx))),
                 ),
             })
+            .child(
+                icon_button("view", 14.)
+                    .id("view")
+                    .role(Role::Button)
+                    .aria_label(pick("보기 방식", "View"))
+                    .tooltip(tip(pick("보기 방식", "View")))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.preview.is_none() && !this.busy {
+                            this.pick_view(side, window, cx);
+                        }
+                    })),
+            )
     }
 
     fn render_error(&self, side: Side, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {

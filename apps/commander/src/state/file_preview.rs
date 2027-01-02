@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cmdr_core::{CoreError, Entry, list_dir, read_text_preview};
+use cmdr_core::{CoreError, Entry, list_dir, read_online_preview, read_text_preview};
 
 use crate::ui::list::ListState;
 
@@ -39,13 +39,16 @@ pub enum Content {
 pub struct Loaded {
     pub content: Content,
     pub read_only: bool,
+    /// Where a link goes.
+    pub target: Option<String>,
 }
 
-/// Blocks; for a background thread.
-pub fn load(e: &Entry) -> Loaded {
+/// Blocks; for a background thread. `download`: also a file that is only in the cloud.
+pub fn load(e: &Entry, download: bool) -> Loaded {
     let read_only = std::fs::symlink_metadata(&e.path).is_ok_and(|m| m.permissions().readonly());
-    let content = if e.is_dir { folder(&e.path) } else { file(e) };
-    Loaded { content, read_only }
+    let content = if e.is_dir { folder(&e.path) } else { file(e, download) };
+    let target = std::fs::read_link(&e.path).ok().filter(|_| e.is_symlink);
+    Loaded { content, read_only, target: target.map(|t| t.to_string_lossy().into_owned()) }
 }
 
 fn folder(path: &str) -> Content {
@@ -61,12 +64,13 @@ fn folder(path: &str) -> Content {
     }
 }
 
-fn file(e: &Entry) -> Content {
+fn file(e: &Entry, download: bool) -> Content {
     let image = Path::new(&e.name).extension().is_some_and(|ext| {
         ["png", "jpg", "jpeg", "gif", "webp", "bmp"].iter().any(|known| ext.eq_ignore_ascii_case(known))
     });
-    // Also refuses files that are only in the cloud, before anything reads them.
-    match read_text_preview(&e.path, PREVIEW_BYTES) {
+    // The first one refuses files that are only in the cloud, before anything reads them.
+    let read = if download { read_online_preview } else { read_text_preview };
+    match read(&e.path, PREVIEW_BYTES) {
         Ok(_) if image && e.size <= IMAGE_MAX => Content::Image(e.path.clone().into()),
         Ok(p) if p.binary => Content::Binary,
         Ok(p) => Content::Text { text: p.text.into(), cut: p.truncated },

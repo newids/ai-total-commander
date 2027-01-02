@@ -32,6 +32,11 @@ impl ListState {
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
     }
 
+    /// Scrolls so that there are rows on both sides, unless the row is shown already.
+    pub fn reveal_centered(&self, ix: usize) {
+        self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+    }
+
     /// How far PageUp and PageDown move.
     pub fn page_rows(&self) -> usize {
         self.page_rows_of(ROW)

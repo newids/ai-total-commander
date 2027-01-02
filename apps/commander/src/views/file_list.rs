@@ -1,6 +1,6 @@
 use cmdr_core::Entry;
 use gpui::{
-    AnyElement, Context, Div, MouseButton, MouseDownEvent, Pixels, Rgba, SharedString, Window, div,
+    AnyElement, Context, Div, MouseButton, MouseDownEvent, Pixels, Rgba, Role, SharedString, Window, div,
     prelude::*, px,
 };
 
@@ -47,6 +47,10 @@ impl Commander {
             })
         });
         div()
+            .id(("list", side))
+            .role(Role::ListBox)
+            .aria_label(tab.path.clone())
+            .aria_size_of_set(tab.count())
             .relative()
             .flex()
             .flex_col()
@@ -179,6 +183,11 @@ impl Commander {
         let cursor = ix == tab.cursor;
         div()
             .id(ix)
+            .role(Role::ListBoxOption)
+            .aria_label(entry.map_or_else(|| "..".to_string(), |e| e.name.clone()))
+            .aria_selected(selected)
+            .aria_position_in_set(ix + 1)
+            .aria_size_of_set(tab.count())
             .relative()
             .flex()
             .items_center()
@@ -232,6 +241,11 @@ impl Commander {
             };
             div()
                 .id(ix)
+                .role(Role::ListBoxOption)
+                .aria_label(name.clone())
+                .aria_selected(selected)
+                .aria_position_in_set(ix + 1)
+                .aria_size_of_set(tab.count())
                 .flex()
                 .flex_col()
                 .items_center()

@@ -7,11 +7,12 @@ mod plan_view;
 mod preview_pane;
 
 use gpui::{
-    AnyElement, Context, Font, FontFallbacks, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, font,
+    AnyElement, Context, Font, FontFallbacks, MouseButton, MouseDownEvent, MouseMoveEvent, Role, Window, div, font,
     prelude::*, px,
 };
 
 use crate::app::Commander;
+use crate::i18n::pick;
 use crate::state::layout::{Edge, GAP};
 use crate::theme::theme;
 
@@ -37,6 +38,10 @@ impl Render for Commander {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = theme();
         self.measure_panes(window);
+        if self.focus_is_hidden(window) {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| this.update(cx, |this, cx| this.focus_main(window, cx)));
+        }
         div()
             .id("app")
             .relative()
@@ -106,21 +111,23 @@ impl Commander {
             panes.push(self.render_file_preview(width, window, cx).into_any_element());
         }
         if shown.props {
-            panes.extend([self.render_edge(Edge::Props, cx), self.render_props().into_any_element()]);
+            panes.extend([self.render_edge(Edge::Props, cx), self.render_props(window, cx).into_any_element()]);
         }
         div().id("panes").flex().flex_1().min_h_0().overflow_x_scroll().children(panes)
     }
 
     /// The space between two panes. Drag it to resize, double-click it for the default width.
     fn render_edge(&self, edge: Edge, cx: &mut Context<Self>) -> AnyElement {
-        let id = match edge {
-            Edge::Tree => "edge-tree",
-            Edge::Preview => "edge-preview",
-            Edge::Props => "edge-props",
+        let (id, label) = match edge {
+            Edge::Tree => ("edge-tree", pick("폴더 트리의 폭", "Width of the folder tree")),
+            Edge::Preview => ("edge-preview", pick("프리뷰의 폭", "Width of the preview")),
+            Edge::Props => ("edge-props", pick("속성의 폭", "Width of the properties")),
         };
         let c = theme();
         div()
             .id(id)
+            .role(Role::Splitter)
+            .aria_label(label)
             .flex_none()
             .w(px(GAP))
             .h_full()

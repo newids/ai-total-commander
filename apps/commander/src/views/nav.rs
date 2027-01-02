@@ -1,5 +1,5 @@
 //! The icon bar and the folder tree (UI_UX_설계계획.md, 5.1 and 5.2).
-use gpui::{AnyElement, Context, Div, MouseButton, Role, Stateful, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, MouseButton, Role, Stateful, Toggled, Window, div, prelude::*, px};
 
 use crate::app::Commander;
 use crate::i18n::{pick, t};
@@ -7,7 +7,7 @@ use crate::icons::icon;
 use crate::state::layout::BAR;
 use crate::theme::theme;
 use crate::ui::list::{ROW, virtual_list};
-use crate::ui::widgets::cut;
+use crate::ui::widgets::{cut, tip};
 
 impl Commander {
     pub(super) fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -42,16 +42,20 @@ impl Commander {
             .border_color(c.line)
             .child(bar_button("bar-home", "home", pick("홈", "Home"), false).on_click(go_home))
             .child(bar_button("bar-drives", "drive", pick("드라이브", "Drives"), false).on_click(drives))
-            .child(bar_button("bar-favorites", "star", pick("즐겨찾기", "Favorites"), false).on_click(folders(true)))
+            .child(bar_button("bar-favorites", "star", pick("즐겨찾기", "Starred"), false).on_click(folders(true)))
             .child(bar_button("bar-recent", "clock", pick("최근", "Recent"), false).on_click(folders(false)))
             .child(div().flex_1())
             .child(
-                bar_button("bar-tree", "tree", pick("트리", "Tree"), self.panels.shown.tree)
+                bar_toggle("bar-tree", "tree", pick("트리", "Tree"), self.panels.shown.tree)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_tree(window, cx))),
             )
             .child(
-                bar_button("bar-preview", "eye", pick("프리뷰", "Preview"), self.panels.shown.preview)
+                bar_toggle("bar-preview", "eye", pick("프리뷰", "Preview"), self.panels.shown.preview)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx))),
+            )
+            .child(
+                bar_toggle("bar-props", "props", pick("속성", "Info"), self.panels.shown.props)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_props(window, cx))),
             )
     }
 
@@ -60,8 +64,11 @@ impl Commander {
         let focused = self.panels.tree_focus.is_focused(window);
         let this = cx.entity();
         let tree = &self.panels.tree;
+        // Deep folders get less of an indent, so that there is room for their names.
+        let deepest = tree.rows.iter().map(|node| node.depth).max().unwrap_or(0).max(1);
+        let indent = ((self.panels.shown.tree_width - 120.) / deepest as f32).clamp(4., 12.);
         let rows = virtual_list("folder-tree", tree.rows.len(), &tree.list, move |range, window, cx| {
-            this.update(cx, |this, cx| range.map(|ix| this.render_tree_row(ix, window, cx)).collect())
+            this.update(cx, |this, cx| range.map(|ix| this.render_tree_row(ix, indent, window, cx)).collect())
         });
         div()
             .id("tree-pane")
@@ -80,7 +87,7 @@ impl Commander {
             .child(rows)
     }
 
-    fn render_tree_row(&self, ix: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tree_row(&self, ix: usize, indent: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let c = theme();
         let Some(node) = self.panels.tree.rows.get(ix) else { return div().into_any_element() };
         let focused = self.panels.tree_focus.is_focused(window);
@@ -91,13 +98,18 @@ impl Commander {
             .id(ix)
             .role(Role::TreeItem)
             .aria_label(node.folder.name.clone())
+            .aria_level(node.depth + 1)
+            .aria_expanded(open)
+            .aria_selected(here)
+            .when(cursor, |el| el.aria_active_descendant())
+            .tooltip(tip(node.folder.path.clone()))
             .relative()
             .flex()
             .items_center()
             .gap(px(4.))
             .w_full()
             .h(ROW)
-            .pl(px(4. + 12. * node.depth as f32))
+            .pl(px(4. + indent * node.depth as f32))
             .pr(px(4.))
             .when(here, |el| el.bg(c.cursor))
             .child(
@@ -126,6 +138,11 @@ impl Commander {
             }))
             .into_any_element()
     }
+}
+
+/// Shows and hides a pane.
+fn bar_toggle(id: &'static str, name: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
+    bar_button(id, name, label, on).aria_toggled(if on { Toggled::True } else { Toggled::False })
 }
 
 fn bar_button(id: &'static str, name: &'static str, label: &'static str, on: bool) -> Stateful<Div> {

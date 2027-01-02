@@ -1,15 +1,15 @@
-//! Prototype of the modular panes (UI_UX_설계계획.md): presets, showing and hiding panes, the
-//! folder tree, the file preview and what follows the cursor. Off until one of these commands runs.
+//! The modular panes (UI_UX_설계계획.md): presets, showing and hiding panes, the folder tree, the
+//! file preview and what follows the cursor.
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use cmdr_core::{Entry, OpKind, list_dir, roots};
-use gpui::{Context, FocusHandle, KeyDownEvent, Pixels, Task, Window, prelude::*};
+use gpui::{Context, FocusHandle, KeyDownEvent, Pixels, ScrollHandle, Task, Window, point, prelude::*, px};
 
 use crate::app::{Commander, Side};
-use crate::commands::Command;
+use crate::commands::{Command, by_id};
 use crate::features::viewer;
 use crate::i18n::{pick, t};
 use crate::keymap::chord_of;
@@ -23,6 +23,10 @@ use crate::ui::picker::{PickItem, Picker};
 
 /// How long the cursor has to rest before its file is read.
 const REST: Duration = Duration::from_millis(80);
+/// How far one key press moves the edge of a pane.
+const EDGE_STEP: f32 = 16.;
+/// How far an arrow key scrolls the properties.
+const SCROLL_STEP: f32 = 23.;
 
 pub const COMMANDS: &[Command] = &[
     Command::new("layout.preset1", ("프리셋 1: 파일 목록", "Preset 1: file list"), &[], |app, w, cx| app.preset(1, w, cx)),
@@ -47,6 +51,13 @@ pub const COMMANDS: &[Command] = &[
     Command::new("layout.focusPreview", ("프리뷰로 이동", "Go to preview"), &["Ctrl+Shift+Y"], |app, w, cx| {
         app.focus_preview(w, cx);
     }),
+    Command::new("layout.nextPane", ("다음 페인으로", "Next pane"), &["Ctrl+F6"], |app, w, cx| app.cycle(1, w, cx)),
+    Command::new("layout.previousPane", ("이전 페인으로", "Previous pane"), &["Ctrl+Shift+F6"], |app, w, cx| {
+        app.cycle(-1, w, cx);
+    }),
+    Command::new("layout.clearRecent", ("최근 파일과 최근 폴더 기록 지우기", "Clear recent files and folders"), &[], |app, _, cx| {
+        app.clear_recent(cx);
+    }),
     Command::new("layout.favorite", ("현재 폴더를 즐겨찾기에 추가/제거", "Add or remove favorite"), &["Ctrl+Shift+F"], |app, _, cx| {
         app.toggle_favorite(cx);
     }),
@@ -54,14 +65,14 @@ pub const COMMANDS: &[Command] = &[
     Command::new("layout.list", ("보기: 목록", "View: list"), &["Ctrl+2"], |app, _, cx| app.view_as(ViewMode::List, cx)),
     Command::new("layout.tree", ("보기: 계층", "View: tree"), &["Ctrl+3"], |app, _, cx| app.view_as(ViewMode::Tree, cx)),
     Command::new("layout.gallery", ("보기: 갤러리", "View: gallery"), &["Ctrl+4"], |app, _, cx| {
-        app.say(pick("갤러리 보기는 프로토타입에 없습니다.", "The prototype has no gallery view."), false, cx);
+        app.say(pick("갤러리 보기는 아직 지원하지 않습니다.", "There is no gallery view yet."), false, cx);
     }),
     Command::new("layout.linked", ("파일목록2: 독립 목록/연결 목록 전환", "Second list: independent or linked"), &[], |app, w, cx| {
         app.set_linked(!app.layout.linked, w, cx);
     }),
     Command::new("layout.classic", ("기존 2패널 화면으로 돌아가기", "Back to the two-pane screen"), &[], |app, w, cx| {
         app.set_linked(false, w, cx);
-        app.layout = Layout { views: app.layout.views, ..Layout::default() };
+        app.layout.set_classic();
         app.arrange(w, cx);
     }),
 ];
@@ -73,12 +84,16 @@ pub struct Panels {
     pub tree: FolderTree,
     pub tree_focus: FocusHandle,
     pub preview_focus: FocusHandle,
+    pub props_focus: FocusHandle,
+    pub props_scroll: ScrollHandle,
     /// The first one follows the cursor; the others stay.
     pub tabs: Vec<PreviewTab>,
     pub tab: usize,
     /// Row of the quick start.
     pub start_row: usize,
     pub read_only: bool,
+    /// Where the link under the cursor goes.
+    pub link_target: Option<String>,
     /// The edge being dragged, the pointer and the width when that began.
     pub drag: Option<(Edge, Pixels, f32)>,
     pub forced: Forced,
@@ -112,10 +127,13 @@ impl Panels {
             tree,
             tree_focus: cx.focus_handle(),
             preview_focus: cx.focus_handle(),
+            props_focus: cx.focus_handle(),
+            props_scroll: ScrollHandle::new(),
             tabs: vec![PreviewTab::new(None, Content::Loading)],
             tab: 0,
             start_row: 0,
             read_only: false,
+            link_target: None,
             drag: None,
             forced: Forced::default(),
             props_auto: false,
@@ -136,11 +154,19 @@ impl Commander {
     /// Works out what to show. Called before drawing and after every change of the layout.
     pub fn measure_panes(&mut self, window: &Window) {
         let width = f32::from(window.viewport_size().width);
-        if width >= 1100. {
-            self.panels.forced = Forced::default();
+        let (plan, auto) = (self.preview.is_some(), self.panels.props_auto);
+        let shown = |forced| self.layout.shown(width, plan, auto, forced);
+        let mut forced = self.panels.forced;
+        // What would be there anyway follows the window again.
+        if !plan {
+            forced.nav &= !shown(Forced { nav: false, ..forced }).nav;
+            forced.preview &= !shown(Forced { preview: false, ..forced }).preview;
+            forced.tree &= !shown(Forced { tree: false, ..forced }).tree;
+            forced.props &= !shown(Forced { props: false, ..forced }).props;
         }
-        let auto = self.panels.props_auto;
-        self.panels.shown = self.layout.shown(width, self.preview.is_some(), auto, self.panels.forced);
+        let shown = shown(forced);
+        self.panels.forced = forced;
+        self.panels.shown = shown;
         let list = self.panels.shown.list_width;
         for side in [0, 1] {
             let cells = match self.layout.views[side] {
@@ -156,13 +182,47 @@ impl Commander {
         self.measure_panes(window);
         let shown = self.panels.shown;
         self.active = active_list(self.active, shown.lists);
-        let lost = (self.panels.tree_focus.is_focused(window) && !shown.tree)
-            || (self.panels.preview_focus.is_focused(window) && !shown.preview);
-        let inside = self.panels.tree_focus.is_focused(window) || self.panels.preview_focus.is_focused(window);
-        if lost || !inside {
+        if self.focus_is_hidden(window) || !self.in_side_pane(window) {
             self.focus_main(window, cx);
         }
         cx.notify();
+    }
+
+    /// Whether the focus is in a pane that is not shown.
+    pub fn focus_is_hidden(&self, window: &Window) -> bool {
+        let (p, shown) = (&self.panels, self.panels.shown);
+        (p.tree_focus.is_focused(window) && !shown.tree)
+            || (p.preview_focus.is_focused(window) && !shown.preview)
+            || (p.props_focus.is_focused(window) && !shown.props)
+    }
+
+    /// Goes to the next pane that is shown: tree, lists, preview, properties.
+    fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let (p, shown) = (&self.panels, self.panels.shown);
+        let list = |side: Side| self.list_inputs[side].read(cx).focus.clone();
+        // A linked list without a folder cannot be used.
+        let second = shown.lists[1] && !(self.is_linked(1) && self.panes[1].tab().listing.is_none());
+        let panes = [
+            (shown.tree, p.tree_focus.clone(), None),
+            (shown.lists[0], list(0), Some(0)),
+            (second, list(1), Some(1)),
+            (shown.preview, p.preview_focus.clone(), None),
+            (shown.props, p.props_focus.clone(), None),
+        ];
+        let panes: Vec<_> = panes.into_iter().filter(|(shown, ..)| *shown).collect();
+        let aside = self.in_side_pane(window);
+        let at = panes.iter().position(|(_, focus, side)| match side {
+            Some(side) => !aside && *side == self.active,
+            None => focus.is_focused(window),
+        });
+        let next = (at.unwrap_or(0) as isize + step).rem_euclid(panes.len().max(1) as isize) as usize;
+        if let Some((_, focus, side)) = panes.get(next) {
+            if let Some(side) = side {
+                self.active = *side;
+            }
+            focus.focus(window, cx);
+            cx.notify();
+        }
     }
 
     /// Leaves the two-pane screen. Returns whether that was still the one in use.
@@ -186,11 +246,14 @@ impl Commander {
         let on = self.enter() || !self.panels.shown.nav;
         self.layout.nav = on;
         self.panels.forced.nav = on;
+        self.panels.forced.tree = on;
         self.arrange(window, cx);
     }
 
     pub fn toggle_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.layout.tree = !self.layout.tree;
+        let on = !self.panels.shown.tree;
+        self.layout.tree = on;
+        self.panels.forced.tree = on;
         self.arrange(window, cx);
     }
 
@@ -209,6 +272,7 @@ impl Commander {
         self.enter();
         let on = !self.panels.shown.props;
         self.layout.props = on;
+        self.panels.forced.props = on;
         self.panels.props_auto = false;
         self.panels.props_closed = !on;
         self.arrange(window, cx);
@@ -315,7 +379,38 @@ impl Commander {
         cx.notify();
     }
 
+    /// The view modes in a list to choose from.
+    pub fn pick_view(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(side, window, cx);
+        // An empty linked list does not get active.
+        if self.active != side {
+            return;
+        }
+        let now = match self.layout.views[side] {
+            ViewMode::Icons => "layout.icons",
+            ViewMode::List => "layout.list",
+            ViewMode::Tree => "layout.tree",
+        };
+        let item = |c: &'static Command| PickItem { id: c.id.into(), label: c.label().into(), hint: c.shortcut().into() };
+        let items: Vec<_> = ["layout.icons", "layout.list", "layout.tree"].iter().filter_map(|id| by_id(id)).map(item).collect();
+        self.open_modal(window, cx, |window, cx| {
+            let search = move |query: &str| {
+                let hit = |i: &&PickItem| query.is_empty() || crate::matching::fuzzy(query, &i.label).is_some();
+                items.iter().filter(hit).cloned().collect()
+            };
+            let run = |id: &str, app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>| app.run(id, window, cx);
+            Picker::new(pick("보기", "View"), "", search, run, window, cx).over(side, 360.).at(now)
+        });
+    }
+
     // ---- favorites and recent folders ----
+
+    pub fn clear_recent(&mut self, cx: &mut Context<Self>) {
+        self.layout.recent.clear();
+        self.layout.recent_files.clear();
+        self.panels.start_row = 0;
+        self.say(pick("최근 파일과 최근 폴더 기록을 지웠습니다.", "Cleared the recent files and folders."), false, cx);
+    }
 
     fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
         let path = self.tab().path.clone();
@@ -383,10 +478,14 @@ impl Commander {
         let tab = self.pane().tab();
         let Some(path) = tab.listing.as_ref().map(|l| l.path.clone()) else { return };
         if path != self.panels.seen_path {
+            let first = self.panels.seen_path.is_empty();
             self.panels.seen_path.clone_from(&path);
             remember(&mut self.layout.recent, &path);
             for folder in self.panels.tree.reveal(&path) {
                 self.read_tree(folder, cx);
+            }
+            if first && path == self.home && self.panels.tree.set_open(&path, true) {
+                self.read_tree(path, cx);
             }
             cx.notify();
         }
@@ -422,13 +521,14 @@ impl Commander {
         self.panels.load = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REST).await;
             let e = entry.clone();
-            let loaded = cx.background_spawn(async move { load(&e) }).await;
+            let loaded = cx.background_spawn(async move { load(&e, false) }).await;
             let is_dir = entry.is_dir && !entry.is_symlink;
             let path = entry.path.clone();
             let stop = Arc::new(AtomicBool::new(false));
             let shown = this.update(cx, |this, cx| {
                 this.panels.tabs[0] = PreviewTab::new(Some(entry), loaded.content);
                 this.panels.read_only = loaded.read_only;
+                this.panels.link_target = loaded.target;
                 this.panels.size = Some(StopOnDrop(stop.clone()));
                 cx.notify();
             });
@@ -500,6 +600,7 @@ impl Commander {
         self.layout.nav = true;
         self.layout.tree = true;
         self.panels.forced.nav = true;
+        self.panels.forced.tree = true;
         self.panels.tree_focus.clone().focus(window, cx);
         self.arrange(window, cx);
     }
@@ -533,9 +634,10 @@ impl Commander {
 
     // ---- keys ----
 
-    /// Whether the tree or the preview has the focus.
+    /// Whether the tree, the preview or the properties have the focus.
     pub fn in_side_pane(&self, window: &Window) -> bool {
-        self.panels.tree_focus.is_focused(window) || self.panels.preview_focus.is_focused(window)
+        let p = &self.panels;
+        [&p.tree_focus, &p.preview_focus, &p.props_focus].iter().any(|focus| focus.is_focused(window))
     }
 
     /// Arrow keys in the list, for views other than the plain list. Returns whether it was used.
@@ -579,7 +681,7 @@ impl Commander {
         cx.notify();
     }
 
-    /// Keys of the tree and the preview. Returns whether the key was used.
+    /// Keys of the tree, the preview and the properties. Returns whether the key was used.
     pub fn side_pane_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let chord = chord_of(e);
         if matches!(chord.as_str(), "Escape" | "Tab") {
@@ -593,8 +695,13 @@ impl Commander {
             cx.notify();
             return true;
         }
-        let used = if self.panels.tree_focus.is_focused(window) {
+        let used = if matches!(chord.as_str(), "Ctrl+Shift+Left" | "Ctrl+Shift+Right") {
+            self.move_edge(if chord.ends_with("Left") { -EDGE_STEP } else { EDGE_STEP }, window);
+            true
+        } else if self.panels.tree_focus.is_focused(window) {
             self.tree_key(&chord, window, cx)
+        } else if self.panels.props_focus.is_focused(window) {
+            self.props_key(&chord)
         } else {
             self.preview_key(&chord, window, cx)
         };
@@ -602,6 +709,38 @@ impl Commander {
             cx.notify();
         }
         used
+    }
+
+    /// Moves the edge between the focused pane and the lists.
+    fn move_edge(&mut self, by: f32, window: &Window) {
+        let (p, shown) = (&self.panels, self.panels.shown);
+        let (edge, width) = if p.tree_focus.is_focused(window) {
+            (Edge::Tree, shown.tree_width + by)
+        } else if p.props_focus.is_focused(window) {
+            (Edge::Props, shown.props_width - by)
+        } else if shown.lists == [false; 2] {
+            return;
+        } else {
+            (Edge::Preview, self.layout.preview_width - by)
+        };
+        self.layout.set_width(edge, width, window.viewport_size().width.into());
+    }
+
+    fn props_key(&mut self, chord: &str) -> bool {
+        let scroll = &self.panels.props_scroll;
+        let page = f32::from(scroll.bounds().size.height) - SCROLL_STEP;
+        let down = match chord {
+            "Up" => -SCROLL_STEP,
+            "Down" => SCROLL_STEP,
+            "PageUp" => -page,
+            "PageDown" => page,
+            "Home" => -1e6,
+            "End" => 1e6,
+            _ => return false,
+        };
+        let y = (scroll.offset().y - px(down)).clamp(-scroll.max_offset().y, px(0.));
+        scroll.set_offset(point(px(0.), y));
+        true
     }
 
     fn tree_key(&mut self, chord: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -636,6 +775,7 @@ impl Commander {
             "Ctrl+W" => self.close_preview_tab(at),
             "Ctrl+Tab" => self.panels.tab = (at + 1) % self.panels.tabs.len(),
             "F3" => self.view_preview(window, cx),
+            "Enter" if matches!(self.panels.tabs[at].content, Content::CloudOnly) => self.download_preview(cx),
             _ if at == 0 && self.panels.subject == Subject::Nothing => {
                 let n = self.start_items().len();
                 match chord {
@@ -711,6 +851,31 @@ impl Commander {
                 self.panels.tab -= 1;
             }
         }
+    }
+
+    /// Shows a file that is only in the cloud, which downloads it.
+    pub fn download_preview(&mut self, cx: &mut Context<Self>) {
+        let tab = &mut self.panels.tabs[self.panels.tab];
+        let Some(entry) = tab.entry.clone() else { return };
+        tab.content = Content::Loading;
+        cx.notify();
+        let path = entry.path.clone();
+        let read = cx.background_spawn(async move { load(&entry, true).content });
+        cx.spawn(async move |this, cx| {
+            let content = read.await;
+            this.update(cx, |this, cx| {
+                // Wherever it is by now: pinned, or still under the cursor.
+                for tab in &mut this.panels.tabs {
+                    let same = tab.entry.as_ref().is_some_and(|e| e.path == path);
+                    if same && matches!(tab.content, Content::Loading | Content::CloudOnly) {
+                        tab.content = content.clone();
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The whole viewer for what the preview shows.

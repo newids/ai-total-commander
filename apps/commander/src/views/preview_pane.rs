@@ -4,7 +4,7 @@ use std::path::Path;
 
 use cmdr_core::Entry;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Role, Window, div, img, prelude::*, px,
+    AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px,
 };
 
 use super::mono_font;
@@ -81,6 +81,8 @@ impl Commander {
                     div()
                         .id(("preview-tab", i))
                         .role(Role::Tab)
+                        .aria_label(name.clone())
+                        .aria_selected(shown)
                         .flex()
                         .items_center()
                         .min_w_0()
@@ -111,7 +113,7 @@ impl Commander {
             .child(icon_button("plus", 12.).id("pin").on_click(cx.listener(|this, _, _, cx| this.pin_preview(cx))))
     }
 
-    fn render_content(&self, at: usize, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_content(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = theme();
         if at == 0 && let Subject::Many(n, bytes) = self.subject() {
             return note(tf("status.selected", &[("n", (*n).into()), ("size", format_size(*bytes).into())]));
@@ -120,10 +122,23 @@ impl Commander {
         match &tab.content {
             Content::Loading => note(pick("읽는 중…", "Reading…")),
             Content::Binary => note(pick("바이너리 파일입니다.", "This is a binary file.")),
-            Content::CloudOnly => note(pick(
-                "온라인 전용 파일이라 내려받지 않았습니다.",
-                "This file is only in the cloud and was not downloaded.",
-            )),
+            Content::CloudOnly => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_start()
+                .gap(px(10.))
+                .p(px(12.))
+                .text_color(c.dim)
+                .child(pick(
+                    "온라인 전용 파일이라 내려받지 않았습니다.",
+                    "This file is only in the cloud and was not downloaded.",
+                ))
+                .child(
+                    small_button("download", pick("내려받아 보기", "Download and show"))
+                        .on_click(cx.listener(|this, _, _, cx| this.download_preview(cx))),
+                )
+                .into_any_element(),
             Content::Failed(e) => note(e.clone()),
             Content::Image(path) => div()
                 .flex()
@@ -238,18 +253,7 @@ impl Commander {
                 )
                 .when(!e.is_dir, |el| {
                     el.child(
-                        div()
-                            .id("view-all")
-                            .role(Role::Button)
-                            .flex_none()
-                            .px(px(8.))
-                            .py(px(3.))
-                            .border_1()
-                            .border_color(c.field_line)
-                            .rounded(px(4.))
-                            .hover(|s| s.border_color(c.accent))
-                            .child(pick("전체 보기", "View all"))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        small_button("view-all", pick("전체 보기", "View all"))
                             .on_click(cx.listener(|this, _, window, cx| this.view_preview(window, cx))),
                     )
                 }),
@@ -266,6 +270,9 @@ impl Commander {
         let row = |ix: usize, (dir, path): &(bool, String)| {
             div()
                 .id(("start", ix))
+                .role(Role::Button)
+                .aria_label(path.clone())
+                .when(ix == self.panels.start_row, |el| el.aria_active_descendant())
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -283,6 +290,7 @@ impl Commander {
         let files = items.iter().filter(|(dir, _)| !dir).count();
         let all: Vec<_> = items.iter().enumerate().map(|(ix, item)| row(ix, item)).collect();
         let mut all = all.into_iter();
+        let recent = !self.layout.recent_files.is_empty() || self.layout.recent.iter().any(|p| *p != self.tab().path);
         let none = |text: &'static str| div().px(px(12.)).text_color(c.dim).child(text);
         div()
             .id("quick-start")
@@ -297,16 +305,29 @@ impl Commander {
             .child(title(pick("즐겨찾기와 최근 폴더", "Favorites and recent folders")))
             .when(files == items.len(), |el| el.child(none(pick("다른 폴더를 열면 여기에 나옵니다.", "Folders you open appear here."))))
             .children(all.collect::<Vec<_>>())
+            .when(recent, |el| {
+                el.child(
+                    div().flex().px(px(12.)).pt(px(8.)).child(
+                        small_button("clear-recent", pick("최근 기록 지우기", "Clear recent"))
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_recent(cx))),
+                    ),
+                )
+            })
             .child(title(pick("단축키", "Keys")))
             .child(none(pick(
                 "Ctrl+Shift+D 듀얼페인, Ctrl+B 사이드바, Ctrl+Shift+P 명령 찾기",
                 "Ctrl+Shift+D two lists, Ctrl+B sidebar, Ctrl+Shift+P commands",
             )))
+            .child(none(pick(
+                "Ctrl+F6 다음 페인, 페인 안에서 Ctrl+Shift+←/→ 폭 조절",
+                "Ctrl+F6 next pane, Ctrl+Shift+Left/Right resizes the pane",
+            )))
             .into_any_element()
     }
 
-    pub(super) fn render_props(&self) -> impl IntoElement + use<> {
+    pub(super) fn render_props(&self, window: &Window, _: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = theme();
+        let focused = self.panels.props_focus.is_focused(window);
         let none = pick("선택한 항목이 없습니다.", "Nothing is selected.");
         let body = match self.subject() {
             Subject::Nothing => vec![div().text_color(c.dim).child(none)],
@@ -320,6 +341,7 @@ impl Commander {
             .id("props")
             .role(Role::Group)
             .aria_label(pick("속성", "Properties"))
+            .track_focus(&self.panels.props_focus)
             .flex()
             .flex_col()
             .flex_none()
@@ -327,10 +349,20 @@ impl Commander {
             .min_h_0()
             .bg(c.panel)
             .border_1()
-            .border_color(c.line)
+            .border_color(if focused { c.accent } else { c.line })
             .child(head(pick("속성", "Properties")))
             .child(
-                div().id("facts").flex().flex_col().gap(px(8.)).flex_1().min_h_0().overflow_y_scroll().p(px(10.)).children(body),
+                div()
+                    .id("facts")
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.panels.props_scroll)
+                    .p(px(10.))
+                    .children(body),
             )
     }
 
@@ -363,15 +395,38 @@ impl Commander {
             flags.push(pick("링크", "link"));
         }
         let folder = Path::new(&e.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        vec![
+        let target = self.panels.link_target.clone().filter(|_| loaded && e.is_symlink);
+        let mut facts = vec![
             fact(pick("이름", "Name"), e.name.clone()),
             fact(pick("위치", "Folder"), folder),
             fact(pick("종류", "Kind"), kind),
             fact(pick("크기", "Size"), size),
             fact(pick("수정한 날짜", "Modified"), format_date(e.modified_ms)),
             fact(pick("속성", "Attributes"), if flags.is_empty() { "-".into() } else { flags.join(", ") }),
-        ]
+        ];
+        if let Some(target) = target {
+            facts.insert(3, fact(pick("가리키는 곳", "Target"), target));
+        }
+        facts
     }
+}
+
+fn small_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+    let c = theme();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .px(px(8.))
+        .py(px(3.))
+        .border_1()
+        .border_color(c.field_line)
+        .rounded(px(4.))
+        .text_color(c.text)
+        .hover(|s| s.border_color(c.accent))
+        .child(label)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
 fn note(text: impl Into<gpui::SharedString>) -> AnyElement {

@@ -20,11 +20,14 @@ follows the Svelte app in `apps/desktop/src`.
 Settings (`ui.json`) and the journal are in `dev.commanderai.gpui` in the user's application data
 folder. `COMMANDER_DATA_DIR` overrides that for tests.
 
-## Modular panes (prototype)
+## Modular panes
 
-`UI_UX_설계계획.md` in the repository root is the design, `UI_UX_프로토타입_검토.md` what trying it
-showed. Nothing changes until a `layout.*` command runs: `Layout::modular` is off and the two panes
-are as before.
+`UI_UX_설계계획.md` in the repository root is the design, `UI_UX_프로토타입_검토.md` what trying a
+prototype showed. A new installation starts with one list and the preview. `Layout::modular` is off
+only for people who chose the two panes of before (`layout.classic`).
+
+`Layout` is what the person asked for, `Shown` what the window has room for. `Forced` marks panes
+opened by hand although they would fold; `measure_panes` drops a mark once it makes no difference.
 
 - `state/layout.rs`: the saved `Layout` and the rules for what fits (`Layout::shown`), unit tested.
 - `features/layout.rs`: the commands, `Panels` (what is not saved), and `Commander::follow`, which

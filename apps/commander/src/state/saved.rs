@@ -112,6 +112,9 @@ mod tests {
         assert_eq!(Saved::load(dir.path()), saved);
         std::fs::write(dir.path().join(FILE), r#"{"lang":"en","unknown":1}"#).unwrap();
         assert_eq!(Saved::load(dir.path()).lang, Lang::En);
+        // Someone who had the two panes keeps them.
+        std::fs::write(dir.path().join(FILE), r#"{"layout":{"modular":false,"list2":true}}"#).unwrap();
+        assert!(!Saved::load(dir.path()).layout.modular);
         std::fs::write(dir.path().join(FILE), "{").unwrap();
         assert_eq!(Saved::load(dir.path()), Saved::default());
     }

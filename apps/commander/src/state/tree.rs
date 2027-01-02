@@ -78,7 +78,6 @@ impl FolderTree {
         self.open.extend(above.iter().cloned());
         self.target = Some(path.into());
         self.rebuild();
-        self.list.reveal(self.cursor);
         above.into_iter().filter(|p| !self.is_known(p)).collect()
     }
 
@@ -124,7 +123,7 @@ impl FolderTree {
             .unwrap_or(self.cursor.min(rows.len().saturating_sub(1)));
         self.rows = rows;
         if self.target.is_some() {
-            self.list.reveal(self.cursor);
+            self.list.reveal_centered(self.cursor);
         }
     }
 }

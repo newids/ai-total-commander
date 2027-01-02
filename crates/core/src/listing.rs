@@ -136,7 +136,18 @@ fn epoch_ms(time: SystemTime) -> i64 {
     }
 }
 
+/// The beginning of a file as text. Refuses files that are only in the cloud, because reading them
+/// downloads them.
 pub fn read_text_preview(path: &str, max_bytes: usize) -> Result<TextPreview, CoreError> {
+    read_preview(path, max_bytes, false)
+}
+
+/// The same for a file the person agreed to download.
+pub fn read_online_preview(path: &str, max_bytes: usize) -> Result<TextPreview, CoreError> {
+    read_preview(path, max_bytes, true)
+}
+
+fn read_preview(path: &str, max_bytes: usize, download: bool) -> Result<TextPreview, CoreError> {
     let file_path = absolute(path)?;
     let io = |e| CoreError::io(&file_path, e);
     let meta = std::fs::metadata(&file_path).map_err(io)?;
@@ -144,7 +155,7 @@ pub fn read_text_preview(path: &str, max_bytes: usize) -> Result<TextPreview, Co
     if !meta.is_file() {
         return Err(CoreError::NotAFile(path.into()));
     }
-    if is_cloud_only(&meta) {
+    if !download && is_cloud_only(&meta) {
         return Err(CoreError::CloudOnly(path.into()));
     }
     let mut bytes = Vec::new();
