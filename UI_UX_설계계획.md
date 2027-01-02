@@ -381,7 +381,7 @@ focus_area: FocusArea,    // Files | Tree | Preview
 | 키 | 명령 |
 |---|---|
 | F2, Shift+F6 | 이름 바꾸기 |
-| F3 | 보기(뷰어 모달) |
+| F3 / Shift+F3 | 보기(뷰어 모달) / HEX로 보기 |
 | F5 / F6 | 복사 / 이동 |
 | F7 | 새 폴더 |
 | F8, Delete | 삭제 |
@@ -409,6 +409,7 @@ focus_area: FocusArea,    // Files | Tree | Preview
 | Ctrl+Shift+P | 명령 팔레트 |
 | Ctrl+M | 여러 이름 바꾸기 |
 | Ctrl+H | 작업 기록 |
+| Ctrl+J | 작업 대기열 |
 
 ## 부록 B. 제안 단축키
 

@@ -1,6 +1,6 @@
 //! Operation history and undo (HistoryDialog.svelte).
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -34,14 +34,17 @@ type History = Result<Vec<BatchSummary>, String>;
 fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
     let history = app.history(LIMIT, cx);
     let commander = cx.entity();
+    let (finished, claimed) = (app.queue.finished, app.queue.claimed());
     app.open_modal(window, cx, |_, cx| {
-        // `undo` does not tell when it is done, but the app is busy until then.
         let after_work = cx.observe(&commander, |this: &mut HistoryDialog, app, cx| {
-            let busy = app.read(cx).busy;
-            if std::mem::replace(&mut this.busy, busy) && !busy {
+            let now = app.read(cx);
+            let (finished, claimed) = (now.queue.finished, now.queue.claimed());
+            this.claim(claimed);
+            if std::mem::replace(&mut this.finished, finished) != finished {
                 let history = app.update(cx, |app, cx| app.history(LIMIT, cx));
                 this.load(history, cx);
             }
+            cx.notify();
         });
         let mut this = HistoryDialog {
             rows: None,
@@ -49,7 +52,8 @@ fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
             list: ListState::new(),
             visible: Rc::default(),
             close: cx.focus_handle(),
-            busy: false,
+            finished,
+            claimed,
             loading: Task::ready(()),
             _after_work: after_work,
         };
@@ -62,11 +66,13 @@ struct Row {
     batch: BatchSummary,
     /// Of the undo button.
     focus: FocusHandle,
+    /// It runs right now, or its undoing waits in the queue.
+    claimed: bool,
 }
 
 impl Row {
     fn can_undo(&self) -> bool {
-        self.batch.undoable && !self.batch.undone
+        self.batch.undoable && !self.batch.undone && !self.claimed
     }
 }
 
@@ -78,8 +84,10 @@ struct HistoryDialog {
     /// First row on screen and the one after the last, as of the last frame.
     visible: Rc<Cell<(usize, usize)>>,
     close: FocusHandle,
-    /// Whether the app was busy when it last changed.
-    busy: bool,
+    /// [`Queue::finished`](super::queue::Queue) as of the last look.
+    finished: u64,
+    /// Batches that still run or are about to be undone.
+    claimed: HashSet<String>,
     loading: Task<()>,
     _after_work: Subscription,
 }
@@ -110,9 +118,17 @@ impl HistoryDialog {
         let mut old: HashMap<_, _> = old.into_iter().map(|row| (row.batch.batch_id, row.focus)).collect();
         let row = |batch: BatchSummary| {
             let focus = old.remove(&batch.batch_id).unwrap_or_else(|| cx.focus_handle());
-            Row { batch, focus }
+            Row { batch, focus, claimed: false }
         };
         self.rows = Some(batches.into_iter().map(row).collect());
+        self.claim(self.claimed.clone());
+    }
+
+    fn claim(&mut self, claimed: HashSet<String>) {
+        for row in self.rows.iter_mut().flatten() {
+            row.claimed = claimed.contains(&row.batch.batch_id);
+        }
+        self.claimed = claimed;
     }
 
     fn rows(&self) -> &[Row] {

@@ -66,6 +66,8 @@ pub struct Commander {
     pub cmdline: Entity<TextInput>,
     pub path_edit: Option<Editing>,
     pub renaming: Option<(Entry, Editing)>,
+    /// What runs in the background and what waits for it.
+    pub queue: crate::features::queue::Queue,
     /// The search dialog, which keeps its results until the next search.
     pub search: Option<Entity<crate::features::search::SearchDialog>>,
     /// The rows of the plan preview, then the buttons below them.
@@ -106,6 +108,7 @@ impl Commander {
     ) -> Self {
         cx.set_global(AppHandle(cx.entity()));
         i18n::set_lang(saved.lang);
+        crate::views::find_mono_font(cx);
 
         let home = home_dir();
         let active = if saved.layout.linked { 0 } else { saved.active.min(1) };
@@ -162,6 +165,10 @@ impl Commander {
             this.follow(cx);
             this.save_soon(cx);
         }));
+        let app = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            app.update(cx, |app, cx| app.may_close(window, cx)).unwrap_or(true)
+        });
         subscriptions.push(cx.on_app_quit(|this, _| {
             this.snapshot().store(&this.data_dir);
             async {}
@@ -185,6 +192,7 @@ impl Commander {
             cmdline: cx.new(|cx| TextInput::new("cmdline.label", "cmdline.placeholder", window, cx)),
             path_edit: None,
             renaming: None,
+            queue: crate::features::queue::Queue::new(cx),
             search: None,
             plan_focus: std::array::from_fn(|_| cx.focus_handle()),
             resizing: None,

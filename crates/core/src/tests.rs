@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 mod archive;
+mod queue;
 mod search;
 
 /// Keeps "trashed" items in a private folder.

@@ -6,10 +6,12 @@ follows the Svelte app in `apps/desktop/src`.
 | Path | Contents |
 | --- | --- |
 | `app.rs` | `Commander`: the state, panes, tabs, focus, key handling, running commands |
-| `flow.rs` | From a plan to its result, and recovery at startup. The only code that calls `Engine::execute_until` or `undo_until` |
+| `flow.rs` | From a plan to the queue, and recovery at startup. The only code that makes a job from a plan |
+| `features/queue.rs`, `state/queue.rs` | Runs the jobs and shows them; which job may run when. The only code that calls `Engine::execute_until` or `undo_until` |
+| `features/viewer/` | F3: `text`, `hex` and pictures. Reads through `cmdr_core::FileBytes`, only what is near the view |
 | `commands.rs`, `keymap.rs` | The command registry; key chords as text |
 | `features/*.rs` | One file per feature |
-| `ui/` | `modal` (dialogs), `input`, `widgets`, `list` (virtualized), `picker` (search and choose) |
+| `ui/` | `modal` (dialogs), `input`, `widgets`, `list` (virtualized), `scrollbar` (for views that hold only a part), `picker` (search and choose) |
 | `dialogs/` | Dialogs of the operation flow |
 | `views/` | Drawing of the main window |
 | `state/` | `tab` (listing, sort, filter, selection), `preview` (plan preview), `saved` (settings), `layout`, `tree`, `file_preview` |
@@ -111,7 +113,7 @@ to the list in `commands.rs`.
 - `refresh(side, focus_name, cx)`, `refresh_all(focus_name, cx)`, `load(side, path, focus_name, cx)`
   return tasks: `.detach()` or await them, because dropping one cancels it.
 - `submit(plan, Submit { preview, side, on_cancel, note }, window, cx)` runs a plan through the standard
-  flow: validate, preview or confirm, execute with progress, report, reload. Build plans with
+  flow: validate, preview or confirm, put it in the queue, which runs it, reports and reloads. Build plans with
   `plan::{op, user_plan, describe}`.
 - `validate(&plan, cx)`, `history(limit, cx)`, `undo(batch, window, cx)`, `ask(...)`.
 - `engine()` gives the `Arc<Engine>`. Read with it; change files only through `submit` and `undo`.

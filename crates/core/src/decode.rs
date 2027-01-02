@@ -25,6 +25,94 @@ fn is_korean(bytes: &[u8]) -> bool {
     !EUC_KR.decode_without_bom_handling(bytes).1
 }
 
+/// Bytes from the middle of a text. `start` says that they are its beginning, which may have a byte
+/// order mark. The first bytes of the file may not have shown that it is Korean.
+pub fn part(bytes: &[u8], encoding: &'static Encoding, start: bool) -> String {
+    let korean = encoding == UTF_8 && std::str::from_utf8(bytes).is_err() && is_korean(bytes);
+    let encoding = if korean { EUC_KR } else { encoding };
+    let text = if start {
+        encoding.decode_with_bom_removal(bytes).0
+    } else {
+        encoding.decode_without_bom_handling(bytes).0
+    };
+    text.into_owned()
+}
+
+fn unit(encoding: &'static Encoding) -> usize {
+    if encoding == UTF_16LE || encoding == UTF_16BE {
+        2
+    } else {
+        1
+    }
+}
+
+/// Where the lines that begin in `bytes` begin. Only "\n" counts.
+fn line_starts(
+    bytes: &[u8],
+    encoding: &'static Encoding,
+) -> impl DoubleEndedIterator<Item = usize> {
+    let size = unit(encoding);
+    let end: &'static [u8] = match size {
+        1 => b"\n",
+        _ if encoding == UTF_16LE => b"\n\0",
+        _ => b"\0\n",
+    };
+    let units = bytes.chunks_exact(size).enumerate();
+    units.filter_map(move |(i, unit)| (unit == end).then_some((i + 1) * size))
+}
+
+/// The first place in `bytes` where a line begins, or else a character. `bytes` start at an even
+/// offset.
+pub fn first_start(bytes: &[u8], encoding: &'static Encoding) -> usize {
+    if let Some(at) = line_starts(bytes, encoding).next() {
+        return at;
+    }
+    let at = match encoding {
+        // A second surrogate belongs to the first one.
+        e if e == UTF_16LE => 2 * usize::from(bytes.get(1).is_some_and(|b| b & 0xFC == 0xDC)),
+        e if e == UTF_16BE => 2 * usize::from(bytes.first().is_some_and(|b| b & 0xFC == 0xDC)),
+        e if e == UTF_8 => bytes
+            .iter()
+            .take(3)
+            .take_while(|b| **b & 0xC0 == 0x80)
+            .count(),
+        // Such a byte ends a character, whether it is its only or its second one.
+        _ => bytes.iter().position(|b| *b <= 0x80).map_or(0, |at| at + 1),
+    };
+    at.min(bytes.len())
+}
+
+/// How much of `bytes` are whole lines, or else whole characters. They start with a character.
+pub fn whole(bytes: &[u8], encoding: &'static Encoding) -> usize {
+    if let Some(at) = line_starts(bytes, encoding).next_back() {
+        return at;
+    }
+    let len = bytes.len();
+    match encoding {
+        e if e == UTF_16LE || e == UTF_16BE => {
+            let even = len & !1;
+            let high = if e == UTF_16LE { 1 } else { 2 };
+            let cut = even >= 2 && bytes[even - high] & 0xFC == 0xD8;
+            if cut { even - 2 } else { even }
+        }
+        e if e == UTF_8 => match std::str::from_utf8(bytes) {
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            _ => len,
+        },
+        _ => {
+            let mut at = 0;
+            while at < len {
+                let size = if bytes[at] > 0x80 { 2 } else { 1 };
+                if at + size > len {
+                    break;
+                }
+                at += size;
+            }
+            at
+        }
+    }
+}
+
 /// The text without its byte order mark. None if it is not text.
 pub fn text(bytes: &[u8], cut: bool) -> Option<String> {
     let encoding = sniff(bytes, cut)?;

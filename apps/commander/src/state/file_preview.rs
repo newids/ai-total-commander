@@ -81,8 +81,14 @@ fn contents(listing: Listing) -> Content {
     Content::Folder(dirs, files, entries.into_iter().take(200).map(|e| e.name).collect())
 }
 
-/// The system can only show a picture that is a file of its own.
-fn picture(e: &Entry) -> Option<Content> {
+pub enum Picture {
+    File(PathBuf),
+    /// From an archive: the system can only show a picture that is a file of its own.
+    Held(Arc<gpui::Image>),
+}
+
+/// None for other files and for very large pictures. Reads the picture if it is in an archive.
+pub fn picture(e: &Entry) -> Option<Picture> {
     use gpui::ImageFormat::*;
     let format = match crate::paths::split_ext(&e.name, false).1.to_ascii_lowercase().as_str() {
         "png" => Png,
@@ -92,20 +98,25 @@ fn picture(e: &Entry) -> Option<Content> {
         "bmp" => Bmp,
         _ => return None,
     };
-    let bytes = read_archived(&e.path, IMAGE_MAX as usize)?;
-    Some(Content::Picture(Arc::new(gpui::Image::from_bytes(format, bytes))))
+    if e.size > IMAGE_MAX {
+        return None;
+    }
+    Some(match read_archived(&e.path, IMAGE_MAX as usize) {
+        Some(bytes) => Picture::Held(Arc::new(gpui::Image::from_bytes(format, bytes))),
+        None => Picture::File(e.path.clone().into()),
+    })
 }
 
 fn file(e: &Entry, download: bool) -> Content {
-    let image = Path::new(&e.name).extension().is_some_and(|ext| {
-        ["png", "jpg", "jpeg", "gif", "webp", "bmp"].iter().any(|known| ext.eq_ignore_ascii_case(known))
-    });
     // The first one refuses files that are only in the cloud, before anything reads them.
     let read = if download { read_online_preview } else { read_text_preview };
     match read(&e.path, PREVIEW_BYTES) {
-        Ok(_) if image && e.size <= IMAGE_MAX => picture(e).unwrap_or_else(|| Content::Image(e.path.clone().into())),
-        Ok(p) if p.binary => Content::Binary,
-        Ok(p) => Content::Text { text: p.text.into(), cut: p.truncated },
+        Ok(p) => match picture(e) {
+            Some(Picture::File(path)) => Content::Image(path),
+            Some(Picture::Held(image)) => Content::Picture(image),
+            None if p.binary => Content::Binary,
+            None => Content::Text { text: p.text.into(), cut: p.truncated },
+        },
         Err(CoreError::CloudOnly(_)) => Content::CloudOnly,
         Err(e) => Content::Failed(core_error(&e)),
     }

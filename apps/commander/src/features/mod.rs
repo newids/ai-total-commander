@@ -6,6 +6,7 @@ pub mod history;
 pub mod layout;
 pub mod multi_rename;
 pub mod palette;
+pub mod queue;
 pub mod search;
 pub mod settings;
 pub mod themes;

@@ -254,6 +254,14 @@ impl Archive {
         self.below(dir).map(|(_, node)| node.size).sum()
     }
 
+    /// What extracting `inner` writes.
+    pub fn weight(&self, inner: &str) -> u64 {
+        match self.nodes.get(inner) {
+            Some(node) if !node.is_dir => node.size,
+            _ => self.size(inner),
+        }
+    }
+
     pub fn is(&self, path: &Path) -> bool {
         self.path == path
     }
@@ -294,7 +302,7 @@ impl Archive {
         // Left out, with everything below them.
         let mut left_out: HashSet<&str> = HashSet::new();
         for (rel, node) in &items {
-            if cancel.requested() {
+            if cancel.stops() {
                 return Err("cancelled".into());
             }
             let shown = || match (inner.is_empty(), rel.is_empty()) {
@@ -384,7 +392,7 @@ fn write_entry(
     let mut buffer = vec![0; CHUNK.min(usize::try_from(size).unwrap_or(CHUNK) + 1)];
     let mut written = 0u64;
     loop {
-        if cancel.requested() {
+        if cancel.stops() {
             return Err(io::Error::other("cancelled"));
         }
         match entry.read(&mut buffer)? {
@@ -395,6 +403,7 @@ fn write_entry(
                     break;
                 }
                 file.write_all(&buffer[..n])?;
+                cancel.add(n as u64);
             }
         }
     }
@@ -506,7 +515,7 @@ fn pack_into(
         .map(|name| (dir.join(name), composed(name, "", &mut used)))
         .collect();
     while let Some((path, name)) = stack.pop() {
-        if cancel.requested() {
+        if cancel.stops() {
             return Err("cancelled".into());
         }
         let meta = std::fs::symlink_metadata(&path).map_err(|e| at(&path, &e))?;
@@ -532,12 +541,15 @@ fn pack_into(
                 .map_err(|e| at(&path, &why(e)))?;
             let mut file = File::open(&path).map_err(|e| at(&path, &e))?;
             loop {
-                if cancel.requested() {
+                if cancel.stops() {
                     return Err("cancelled".into());
                 }
                 match file.read(&mut buffer).map_err(|e| at(&path, &e))? {
                     0 => break,
-                    n => zip.write_all(&buffer[..n]).map_err(|e| at(to, &e))?,
+                    n => {
+                        zip.write_all(&buffer[..n]).map_err(|e| at(to, &e))?;
+                        cancel.add(n as u64);
+                    }
                 }
             }
         } else {

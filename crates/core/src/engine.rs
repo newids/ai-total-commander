@@ -316,7 +316,7 @@ impl Engine {
             // Without a journal nothing could be undone, so stop changing files.
             let mut outcome = match &journal_error {
                 Some(error) => Outcome::skipped("journal_unavailable", error),
-                None if cancel.requested() => {
+                None if cancel.stops() => {
                     let path = current.map(|p| p.display().to_string());
                     Outcome::skipped("cancelled", path.unwrap_or_default())
                 }
@@ -567,7 +567,7 @@ impl Engine {
                 total,
                 current: current.map(|p| p.to_string_lossy().into_owned()),
             });
-            if cancel.requested() {
+            if cancel.stops() {
                 let path = current.map(|p| p.display().to_string());
                 let outcome = Outcome::skipped("cancelled", path.unwrap_or_default());
                 results.push(OpResult {

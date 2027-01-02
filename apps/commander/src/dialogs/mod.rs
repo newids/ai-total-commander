@@ -3,7 +3,6 @@ pub mod ai_send;
 pub mod ai_settings;
 pub mod ask;
 pub mod confirm;
-pub mod progress;
 pub mod prompt;
 pub mod recover;
 pub mod result;

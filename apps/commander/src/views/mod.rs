@@ -6,8 +6,10 @@ mod pane;
 mod plan_view;
 mod preview_pane;
 
+use std::sync::OnceLock;
+
 use gpui::{
-    AnyElement, Context, Font, FontFallbacks, MouseButton, MouseDownEvent, MouseMoveEvent, Role, Window, div, font,
+    AnyElement, App, Context, Font, FontFallbacks, MouseButton, MouseDownEvent, MouseMoveEvent, Role, Window, div, font,
     prelude::*, px,
 };
 
@@ -26,11 +28,23 @@ pub fn ui_font() -> Font {
     }
 }
 
-/// Same families as --mono in app.css, for file contents.
+/// The first one that is installed is for file contents. There is no common one for all systems, and
+/// the system would put one with letters of different widths in place of a missing one.
+const MONO: [&str; 6] = ["Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono", "Liberation Mono", "Courier New"];
+
+static MONO_NAME: OnceLock<&str> = OnceLock::new();
+
+/// Call once before the first [`mono_font`].
+pub fn find_mono_font(cx: &App) {
+    let installed = cx.text_system().all_font_names();
+    let found = MONO.into_iter().find(|name| installed.iter().any(|other| other == name));
+    MONO_NAME.get_or_init(|| found.unwrap_or(MONO[0]));
+}
+
 pub fn mono_font() -> Font {
     Font {
-        fallbacks: Some(FontFallbacks::from_fonts(vec!["Consolas".into(), "Malgun Gothic".into()])),
-        ..font("Cascadia Mono")
+        fallbacks: Some(FontFallbacks::from_fonts(vec!["Malgun Gothic".into()])),
+        ..font(*MONO_NAME.get().unwrap_or(&MONO[0]))
     }
 }
 
@@ -78,6 +92,7 @@ impl Render for Commander {
             })
             .child(self.render_panes(window, cx))
             .children(self.render_plan_bar(cx))
+            .children(self.queue_bar())
             .child(self.render_command_line(window, cx))
             .child(self.render_keys(cx))
             .children(self.modals.iter().map(|modal| modal.view.clone()))

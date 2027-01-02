@@ -111,11 +111,14 @@ pub fn occupied(path: &Path) -> bool {
 #[cfg(windows)]
 mod sys {
     use crate::cancel::Cancel;
+    use std::ffi::c_void;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
+    use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Storage::FileSystem::{
         COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, MoveFileExW,
+        PROGRESS_CANCEL, PROGRESS_CONTINUE,
     };
 
     /// NUL-terminated `\\?\` form. Inputs are resolved paths, so there is nothing left to normalize.
@@ -146,18 +149,50 @@ mod sys {
         }
     }
 
+    /// What `progress` gets to see.
+    struct Watch<'a> {
+        cancel: &'a Cancel,
+        seen: i64,
+    }
+
+    /// Called by CopyFileEx after every chunk. The copy waits until it returns.
+    unsafe extern "system" fn progress(
+        _total: i64,
+        copied: i64,
+        _stream_size: i64,
+        _stream_copied: i64,
+        _stream: u32,
+        _reason: u32,
+        _from: HANDLE,
+        _to: HANDLE,
+        watch: *const c_void,
+    ) -> u32 {
+        // SAFETY: `copy_file` passes a `Watch` that outlives the copy, and nothing else uses it
+        // meanwhile. CopyFileEx calls this on the thread that called it, one call at a time.
+        let watch = unsafe { &mut *watch.cast_mut().cast::<Watch>() };
+        let more = u64::try_from(copied - watch.seen).unwrap_or(0);
+        watch.seen = copied;
+        watch.cancel.add(more);
+        if watch.cancel.stops() {
+            PROGRESS_CANCEL
+        } else {
+            PROGRESS_CONTINUE
+        }
+    }
+
     /// CopyFileEx keeps mtime, attributes and alternate streams (e.g. the mark of the web). When it is
     /// cancelled it removes the incomplete copy itself.
     pub fn copy_file(from: &Path, to: &Path, cancel: &Cancel) -> io::Result<()> {
         let (from, to) = (wide(from), wide(to));
-        // SAFETY: both buffers are NUL-terminated and, like the cancel flag, outlive the call; the other
-        // pointers are optional and null.
+        let mut watch = Watch { cancel, seen: 0 };
+        // SAFETY: both buffers are NUL-terminated and, like `watch` and the cancel flag, outlive the
+        // call.
         let ok = unsafe {
             CopyFileExW(
                 from.as_ptr(),
                 to.as_ptr(),
-                None,
-                std::ptr::null(),
+                Some(progress),
+                (&raw mut watch).cast::<c_void>().cast_const(),
                 cancel.as_ptr(),
                 COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK,
             )
@@ -236,8 +271,13 @@ mod sys {
             .mode(0o600)
             .open(to)?;
         let finish = (|| {
-            while io::copy(&mut (&mut source).take(CHUNK), &mut target)? > 0 {
-                if cancel.requested() {
+            loop {
+                let copied = io::copy(&mut (&mut source).take(CHUNK), &mut target)?;
+                if copied == 0 {
+                    break;
+                }
+                cancel.add(copied);
+                if cancel.stops() {
                     return Err(io::Error::other("cancelled"));
                 }
             }
@@ -364,7 +404,7 @@ fn copy_into(
     let mut stack = vec![(from.to_path_buf(), to.to_path_buf())];
     while let Some((src, dst)) = stack.pop() {
         let at = |e: io::Error| (src.clone(), e);
-        if cancel.requested() {
+        if cancel.stops() {
             return Err(at(io::Error::other("cancelled")));
         }
         let kind = stat(&src).map_err(at)?.kind;
@@ -477,7 +517,7 @@ pub fn move_across(
         }
     };
     // The last chance to stop: from here on the source goes.
-    if problem.is_none() && cancel.requested() {
+    if problem.is_none() && cancel.stops() {
         return Err(match copied.remove() {
             Ok(()) => Fail::Cancelled,
             Err(leftover) => Fail::Error(format!("cancelled{leftover}")),

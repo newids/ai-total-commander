@@ -88,7 +88,7 @@ pub(crate) fn entry(item: &DirEntry) -> Entry {
 }
 
 /// Opening a file that is only in the cloud would download it.
-fn open_archive(file: &Path) -> Result<Archive, CoreError> {
+pub(crate) fn open_archive(file: &Path) -> Result<Archive, CoreError> {
     let meta = std::fs::metadata(file).map_err(|e| CoreError::io(file, e))?;
     if is_cloud_only(&meta) {
         return Err(CoreError::CloudOnly(file.to_string_lossy().into_owned()));
