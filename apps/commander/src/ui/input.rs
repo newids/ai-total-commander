@@ -16,6 +16,7 @@ use super::edit::{EditBuffer, Move};
 use crate::i18n::t;
 use crate::theme::theme;
 
+const DOT: &str = "•";
 const CARET_W: Pixels = px(1.);
 
 /// Also sent while a syllable is being composed.
@@ -30,6 +31,8 @@ pub struct TextInput {
     told: String,
     label: SharedString,
     placeholder: SharedString,
+    /// Shows dots, and gives the text to nobody but the app.
+    masked: bool,
     /// How far the text is shifted left to keep the caret visible.
     scroll: Pixels,
     /// From the last paint, for hit testing and for placing the candidate window.
@@ -63,6 +66,7 @@ impl TextInput {
             told: String::new(),
             label: label.into(),
             placeholder: placeholder.into(),
+            masked: false,
             scroll: px(0.),
             line: None,
             bounds: Bounds::default(),
@@ -70,6 +74,22 @@ impl TextInput {
             committed: None,
             _subscriptions: [blur, activation],
         }
+    }
+
+    pub fn masked(self) -> Self {
+        Self { masked: true, ..self }
+    }
+
+    /// From an offset in the text to one in the line on the screen.
+    fn text_to_line(&self, offset: usize) -> usize {
+        if self.masked { self.text()[..offset].chars().count() * DOT.len() } else { offset }
+    }
+
+    fn line_to_text(&self, offset: usize) -> usize {
+        if !self.masked {
+            return offset;
+        }
+        self.text().char_indices().nth(offset / DOT.len()).map_or(self.text().len(), |(at, _)| at)
     }
 
     pub fn text(&self) -> &str {
@@ -133,7 +153,7 @@ impl TextInput {
 
     fn copy(&self, cx: &mut Context<Self>) {
         let text = self.buffer.selected_text();
-        if !text.is_empty() {
+        if !text.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         }
     }
@@ -170,7 +190,7 @@ impl TextInput {
 
     fn offset_at(&self, position: Point<Pixels>) -> usize {
         let x = position.x - self.bounds.left() + self.scroll;
-        self.line.as_ref().map_or(0, |line| line.closest_index_for_x(x))
+        self.line.as_ref().map_or(0, |line| self.line_to_text(line.closest_index_for_x(x)))
     }
 }
 
@@ -201,6 +221,9 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.masked {
+            return None;
+        }
         let range = self.buffer.range_from_utf16(&range);
         *adjusted = Some(self.buffer.range_to_utf16(&range));
         Some(self.text()[range].to_string())
@@ -263,7 +286,7 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let line = self.line.as_ref()?;
         let range = self.buffer.range_from_utf16(&range);
-        let x = |offset| bounds.left() - self.scroll + line.x_for_index(offset);
+        let x = |offset| bounds.left() - self.scroll + line.x_for_index(self.text_to_line(offset));
         Some(Bounds::from_corners(
             point(x(range.start), bounds.top()),
             point(x(range.end), bounds.bottom()),
@@ -287,7 +310,7 @@ impl Render for TextInput {
             .id("text-input")
             .role(Role::TextInput)
             .aria_label(t(&self.label))
-            .aria_value(self.text().to_string())
+            .aria_value(if self.masked { String::new() } else { self.text().to_string() })
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .flex()
@@ -344,9 +367,14 @@ impl Element for TextLine {
         let font_size = style.font_size.to_pixels(window.rem_size());
         self.0.update(cx, |input, _| {
             let empty = input.text().is_empty();
-            let shown: SharedString = if empty { t(&input.placeholder).into() } else { input.text().to_string().into() };
+            let shown: SharedString = match input.masked {
+                _ if empty => t(&input.placeholder).into(),
+                true => DOT.repeat(input.text().chars().count()).into(),
+                false => input.text().to_string().into(),
+            };
             let color = if empty { theme().dim } else { theme().text }.into();
             let marked = input.buffer.marked().unwrap_or(0..0);
+            let marked = input.text_to_line(marked.start)..input.text_to_line(marked.end);
             let run = |len, underline| TextRun {
                 len,
                 font: style.font(),
@@ -367,7 +395,7 @@ impl Element for TextLine {
             let line = window.text_system().shape_line(shown, font_size, &runs, None);
 
             let width = if empty { px(0.) } else { line.width() };
-            let caret = if empty { px(0.) } else { line.x_for_index(input.buffer.head()) };
+            let caret = if empty { px(0.) } else { line.x_for_index(input.text_to_line(input.buffer.head())) };
             let room = bounds.size.width - CARET_W;
             input.scroll = input
                 .scroll
@@ -395,7 +423,8 @@ impl Element for TextLine {
         let focus = input.focus.clone();
         let focused = focus.is_focused(window);
         let selection = input.buffer.selection();
-        let head = input.buffer.head();
+        let selection = input.text_to_line(selection.start)..input.text_to_line(selection.end);
+        let head = input.text_to_line(input.buffer.head());
         let dragging = input.dragging;
         let has_text = !input.text().is_empty();
         let origin = point(bounds.left() - input.scroll, bounds.top());

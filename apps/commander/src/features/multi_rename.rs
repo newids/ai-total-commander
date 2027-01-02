@@ -5,20 +5,27 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+use cmdr_ai::rename::{LetterCase, Rule};
 use cmdr_core::{Entry, OpKind, Operation};
 use gpui::{
     AnyElement, App, Context, Div, DismissEvent, Entity, EventEmitter, FocusHandle, Global,
-    KeyDownEvent, MouseButton, Role, Subscription, Window, deferred, div, prelude::*, px,
+    KeyDownEvent, MouseButton, Role, Subscription, Task, Window, deferred, div, prelude::*, px,
 };
 use regex::{Captures, NoExpand, Regex, RegexBuilder};
 
+use serde::{Deserialize, Serialize};
+
 use crate::app::{Commander, Side};
 use crate::commands::Command;
+use crate::dialogs::prompt::PromptDialog;
+use crate::features::rules::problem;
 use crate::flow::Submit;
-use crate::i18n::{t, tf};
+use crate::format::local_day;
+use crate::i18n::{pick, t, tf};
 use crate::icons::icon;
-use crate::paths::{fold, is_valid_name, join, split_ext};
+use crate::paths::{dirname, fold, is_valid_name, join, split_ext};
 use crate::plan::{describe, op, user_plan};
+use crate::state::rules;
 use crate::theme::theme;
 use crate::ui::input::{InputChanged, TextInput};
 use crate::ui::list::{ListState, ROW, SCROLLBAR_W, virtual_list};
@@ -28,21 +35,15 @@ use crate::ui::widgets::{Kind, Press, button, checkbox, cut, field};
 pub const COMMANDS: &[Command] = &[Command::new("file.multiRename", ("여러 이름 바꾸기", "Multi-rename"), &["Ctrl+M"], open)];
 
 fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
-    let items = app.tab().targets();
-    let Some(listing) = app.tab().listing.as_ref().filter(|_| !items.is_empty()) else {
-        return app.say(t("msg.nothing"), false, cx);
-    };
-    let batch = Batch {
-        dir: listing.path.clone(),
-        taken: listing.entries.iter().map(|e| fold(&e.name)).collect(),
-        items,
-        side: app.active,
-    };
-    show(app, Rc::new(batch), window, cx);
+    match Batch::new(app) {
+        Ok(batch) => show(app, batch, window, cx),
+        Err(problem) => app.say(problem, false, cx),
+    }
 }
 
 fn show(app: &mut Commander, batch: Rc<Batch>, window: &mut Window, cx: &mut Context<Commander>) {
-    app.open_modal(window, cx, |window, cx| MultiRenameDialog::new(batch, window, cx));
+    let ai = app.ai.enabled;
+    app.open_modal(window, cx, |window, cx| MultiRenameDialog::new(batch, ai, window, cx));
 }
 
 /// Shows the renames in the other pane. Cancelling there comes back to the dialog.
@@ -59,12 +60,13 @@ fn preview(
     let reopen = move |app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>| {
         show(app, batch, window, cx);
     };
-    app.submit(plan, Submit { preview: true, side, on_cancel: Some(Box::new(reopen)) }, window, cx);
+    app.submit(plan, Submit { side, on_cancel: Some(Box::new(reopen)), ..Submit::preview() }, window, cx);
 }
 
 // ---- the names ----
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum CaseMode {
     Keep,
     Lower,
@@ -87,8 +89,10 @@ impl CaseMode {
     }
 }
 
-#[derive(Clone, Debug)]
-struct Spec {
+/// Also kept as a preset; see `state/rules.rs`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Spec {
     name_mask: String,
     ext_mask: String,
     search: String,
@@ -130,6 +134,7 @@ enum Problem {
     InvalidName,
     DuplicateTarget,
     TargetExists,
+    NoDate,
 }
 
 impl Problem {
@@ -138,6 +143,7 @@ impl Problem {
             Self::InvalidName => "issue.invalid_name",
             Self::DuplicateTarget => "issue.duplicate_target",
             Self::TargetExists => "issue.target_exists",
+            Self::NoDate => "mr.noDate",
         })
     }
 }
@@ -226,7 +232,7 @@ fn title_case(text: &str) -> String {
 
 /// `taken` has the folded names of everything in the folder. Fails for an invalid regular expression.
 fn plan_renames(items: &[Entry], spec: &Spec, taken: &HashSet<String>) -> Result<Vec<Row>, regex::Error> {
-    static PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([NEC])\]").expect("valid"));
+    static PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([NECYMD])\]").expect("valid"));
     let re = if spec.search.is_empty() {
         None
     } else {
@@ -246,12 +252,21 @@ fn plan_renames(items: &[Entry], spec: &Spec, taken: &HashSet<String>) -> Result
     for (i, item) in items.iter().enumerate() {
         let (base, ext) = split_ext(&item.name, item.is_dir);
         let counter = format!("{:0>width$}", i128::from(spec.start) + i as i128 * i128::from(spec.step));
+        let day = item.modified_ms.and_then(local_day);
+        let mut dated = true;
         // In one pass, so that a name containing "[C]" stays as it is.
-        let fill = |mask: &str| {
-            let part = |c: &Captures| match &c[1] {
-                "N" => base.to_string(),
-                "E" => ext.to_string(),
-                _ => counter.clone(),
+        let mut fill = |mask: &str| {
+            let part = |c: &Captures| match (&c[1], day) {
+                ("N", _) => base.to_string(),
+                ("E", _) => ext.to_string(),
+                ("C", _) => counter.clone(),
+                ("Y", Some(day)) => format!("{:04}", day.year()),
+                ("M", Some(day)) => format!("{:02}", day.month()),
+                (_, Some(day)) => format!("{:02}", day.day()),
+                (_, None) => {
+                    dated = false;
+                    String::new()
+                }
             };
             PART.replace_all(mask, part).into_owned()
         };
@@ -271,7 +286,10 @@ fn plan_renames(items: &[Entry], spec: &Spec, taken: &HashSet<String>) -> Result
             CaseMode::Title => n = title_case(&n),
             CaseMode::ExtLower => e = e.to_lowercase(),
         }
-        rows.push(Row { to: if e.is_empty() { n } else { format!("{n}.{e}") }, problem: None });
+        rows.push(Row {
+            to: if e.is_empty() { n } else { format!("{n}.{e}") },
+            problem: (!dated).then_some(Problem::NoDate),
+        });
     }
 
     let from: Vec<String> = items.iter().map(|item| fold(&item.name)).collect();
@@ -283,7 +301,9 @@ fn plan_renames(items: &[Entry], spec: &Spec, taken: &HashSet<String>) -> Result
     let by_name: HashMap<&str, usize> = from.iter().enumerate().map(|(i, key)| (key.as_str(), i)).collect();
     for (i, row) in rows.iter_mut().enumerate() {
         let key = to[i].as_str();
-        row.problem = if !is_valid_name(&row.to) {
+        row.problem = if row.problem.is_some() {
+            row.problem
+        } else if !is_valid_name(&row.to) {
             Some(Problem::InvalidName)
         } else if seen[key] > 1 {
             Some(Problem::DuplicateTarget)
@@ -341,12 +361,29 @@ fn changes(item: &Entry, row: &Row) -> bool {
 // ---- the dialog ----
 
 /// What the dialog was opened for.
-struct Batch {
+pub struct Batch {
     dir: String,
     items: Vec<Entry>,
     /// Folded names of everything in the folder.
     taken: HashSet<String>,
     side: Side,
+}
+
+impl Batch {
+    /// The targets in the active pane. Fails with what is in the way.
+    pub fn new(app: &Commander) -> Result<Rc<Self>, String> {
+        let items = app.tab().targets();
+        let listing = app.tab().listing.as_ref().filter(|_| !items.is_empty()).ok_or_else(|| t("msg.nothing"))?;
+        if items.iter().any(|e| dirname(&e.path) != Some(listing.path.as_str())) {
+            return Err(t("msg.oneFolder"));
+        }
+        let taken = listing.entries.iter().map(|e| fold(&e.name)).collect();
+        Ok(Rc::new(Self { dir: listing.path.clone(), taken, items, side: app.active }))
+    }
+
+    pub fn items(&self) -> &[Entry] {
+        &self.items
+    }
 }
 
 #[derive(Default)]
@@ -382,7 +419,7 @@ const SEARCH: usize = 5;
 const NUMBER_W: f32 = 72.;
 const GAP: f32 = 12.;
 
-struct MultiRenameDialog {
+pub struct MultiRenameDialog {
     batch: Rc<Batch>,
     spec: Spec,
     outcome: Rc<Outcome>,
@@ -391,13 +428,18 @@ struct MultiRenameDialog {
     /// The list of letter cases is open; holds what Escape goes back to.
     case_menu: Option<CaseMode>,
     checks: [FocusHandle; 3],
-    buttons: [FocusHandle; 2],
+    /// Preview, cancel, ask the AI, save as a preset.
+    buttons: [FocusHandle; 4],
+    /// AI is on, so there is a button for it.
+    ai: bool,
+    /// What the AI says its rule does, and what it cannot do.
+    notes: Option<(String, Option<String>)>,
     list: ListState,
     _changed: Vec<Subscription>,
 }
 
 impl MultiRenameDialog {
-    fn new(batch: Rc<Batch>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(batch: Rc<Batch>, ai: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let spec = cx.try_global::<LastSpec>().map_or_else(Spec::default, |last| last.0.clone());
         let texts = [
             spec.name_mask.clone(),
@@ -426,8 +468,94 @@ impl MultiRenameDialog {
             case_menu: None,
             checks: std::array::from_fn(|_| cx.focus_handle()),
             buttons: std::array::from_fn(|_| cx.focus_handle()),
+            ai,
+            notes: None,
             list: ListState::new(),
         }
+    }
+
+    /// Fills in a preset.
+    pub fn with_spec(mut self, spec: Spec, cx: &mut Context<Self>) -> Self {
+        self.fill([&spec.name_mask, &spec.ext_mask, &spec.search, &spec.replace], [spec.start, spec.step, spec.digits], cx);
+        self.outcome = Rc::new(Outcome::new(&self.batch, &spec));
+        self.spec = spec;
+        self
+    }
+
+    fn fill(&self, [name, ext, search, replace]: [&str; 4], numbers: [i64; 3], cx: &mut Context<Self>) {
+        let [start, step, digits] = &numbers.map(|n| n.to_string());
+        for (input, text) in self.fields.iter().zip([name, ext, start, step, digits, search, replace]) {
+            input.update(cx, |input, cx| input.set_text(text, 0..text.len(), cx));
+        }
+    }
+
+    fn save_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (app, spec) = (Commander::handle(cx), self.spec.clone());
+        window.defer(cx, move |window, cx| {
+            app.update(cx, |app, cx| {
+                let title = pick("이름 변경 프리셋 저장", "Save as a rename preset");
+                app.open_modal(window, cx, |window, cx| {
+                    PromptDialog::new(title.into(), "rule.name", pick("저장", "Save").into(), window, cx).on_submit(
+                        move |name, app, _, cx| {
+                            let preset = rules::Rule::new(name, rules::Kind::Rename { spec: spec.clone() });
+                            let saved = rules::save(&app.data_dir, preset);
+                            if saved.is_ok() {
+                                let text = "프리셋을 저장했습니다. \"저장한 규칙\"에서 쓸 수 있습니다.";
+                                app.say(pick(text, "Saved. It is among the saved rules."), false, cx);
+                            }
+                            Task::ready(saved.err().map(|e| problem(&e)))
+                        },
+                    )
+                });
+            });
+        });
+    }
+
+    /// Fills in a rule that a model wrote.
+    pub fn apply(&mut self, rule: &Rule, cx: &mut Context<Self>) {
+        self.fill([&rule.name_mask, &rule.ext_mask, &rule.search, &rule.replace], [rule.start, rule.step, rule.digits], cx);
+        self.spec.regex = rule.regex;
+        self.spec.case_sensitive = rule.case_sensitive;
+        self.spec.include_ext = rule.include_ext;
+        self.spec.case_mode = match rule.letter_case {
+            LetterCase::Keep => CaseMode::Keep,
+            LetterCase::Lower => CaseMode::Lower,
+            LetterCase::Upper => CaseMode::Upper,
+            LetterCase::Title => CaseMode::Title,
+            LetterCase::ExtLower => CaseMode::ExtLower,
+        };
+        self.notes = Some((rule.summary.clone(), rule.problem.clone()));
+        self.update(cx);
+    }
+
+    fn ask_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (app, batch, this) = (Commander::handle(cx), self.batch.clone(), cx.weak_entity());
+        window.defer(cx, move |window, cx| {
+            app.update(cx, |app, cx| app.ask_rename_rule(batch, this, window, cx));
+        });
+    }
+
+    fn render_notes(&self) -> Option<Div> {
+        let c = theme();
+        let (summary, problem) = self.notes.as_ref()?;
+        let line = |label: &str, text: &str| div().flex_1().min_w_0().child(format!("{label}: {text}"));
+        let notes = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(4.))
+            .mb(px(10.))
+            .child(line(pick("AI 설명", "AI says"), summary))
+            .when_some(problem.as_ref(), |el, text| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(div().mt(px(3.)).child(icon("conflict", 14., c.warn)))
+                        .child(line(pick("이 규칙으로 할 수 없는 부분", "Not covered by the rule"), text)),
+                )
+            });
+        Some(notes)
     }
 
     /// None for a field that is empty or not a whole number.
@@ -713,6 +841,10 @@ impl Modal for MultiRenameDialog {
             stops.push(self.buttons[0].clone());
         }
         stops.push(self.buttons[1].clone());
+        if self.ai {
+            stops.push(self.buttons[2].clone());
+        }
+        stops.push(self.buttons[3].clone());
         stops
     }
 
@@ -751,6 +883,7 @@ impl Modal for MultiRenameDialog {
             .flex()
             .flex_col()
             .flex_1()
+            .children(self.render_notes())
             .child(first)
             .child(second.mt(px(10.)))
             .child(self.check_row(cx))
@@ -769,11 +902,18 @@ impl Modal for MultiRenameDialog {
         let warn = out.bad > 0 || out.bad_regex;
         let next = cx.listener(|this, _: &Press, window, cx| this.next(window, cx));
         let cancel = cx.listener(|_, _: &Press, _, cx| cx.emit(DismissEvent));
+        let ask = cx.listener(|this, _: &Press, window, cx| this.ask_ai(window, cx));
+        let preset = cx.listener(|this, _: &Press, window, cx| this.save_preset(window, cx));
         let row = div()
             .flex()
             .flex_1()
             .items_center()
             .gap(px(8.))
+            .when(self.ai, |el| {
+                let label = pick("AI로 규칙 만들기", "Make a rule with AI");
+                el.child(button("ask", label, Kind::Normal, false, &self.buttons[2], ask))
+            })
+            .child(button("preset", pick("프리셋 저장", "Save preset"), Kind::Normal, out.bad_regex, &self.buttons[3], preset))
             .child(cut(info).flex_1().when(warn, |el| el.text_color(theme().bad)))
             .child(button("next", t("mr.next"), Kind::Primary, !out.can_go(), &self.buttons[0], next))
             .child(button("cancel", t("btn.cancel"), Kind::Normal, false, &self.buttons[1], cancel));
@@ -822,6 +962,18 @@ mod tests {
         assert_eq!(names(&rows(&AB, search("a", "$1", false), &[])), ["$1.JPG", "b.JPG"]);
         assert_eq!(names(&rows(&["[C] A.txt"], mask("[N]-[C]"), &[])), ["[C] A-1.txt"]);
         assert!(plan_renames(&items(&AB), &search("(", "", true), &HashSet::new()).is_err());
+    }
+
+    #[test]
+    fn dates_in_masks() {
+        let day = crate::format::day_start(jiff::civil::date(2026, 7, 5)).unwrap();
+        let mut all = items(&["a b.txt", "c.txt"]);
+        all[0].modified_ms = Some(day);
+        all[1].modified_ms = None;
+        let spec = Spec { search: " ".into(), replace: "_".into(), ..mask("[Y]-[M]-[D] [N]") };
+        let r = plan_renames(&all, &spec, &HashSet::new()).unwrap();
+        assert_eq!(r[0].to, "2026-07-05_a_b.txt");
+        assert_eq!(problems(&r), [None, Some(NoDate)]);
     }
 
     #[test]

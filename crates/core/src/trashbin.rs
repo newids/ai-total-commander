@@ -9,6 +9,9 @@ pub trait TrashBin: Send + Sync {
     /// Sends the item (a link itself, never its target) to the trash.
     fn trash(&self, path: &Path) -> Result<(), String>;
     fn can_restore(&self) -> bool;
+    /// Lists the trash as it is now. What is trashed later is then not taken for an older item of the
+    /// same name.
+    fn note(&self, _: &mut TrashCache) {}
     /// Restores the item that was at `path` and was trashed around `trashed_at` (Unix seconds).
     fn restore(&self, path: &Path, trashed_at: i64, cache: &mut TrashCache) -> Result<(), String>;
 }
@@ -41,6 +44,12 @@ impl TrashBin for OsTrash {
     #[cfg(any(windows, target_os = "linux"))]
     fn can_restore(&self) -> bool {
         true
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn note(&self, cache: &mut TrashCache) {
+        // If it fails, restoring tries again and reports it.
+        *cache = on_own_thread(trash::os_limited::list).ok();
     }
 
     #[cfg(any(windows, target_os = "linux"))]

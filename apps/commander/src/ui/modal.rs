@@ -23,11 +23,13 @@ pub struct Frame {
     pub side: Option<Side>,
     /// Escape and the close button work.
     pub closable: bool,
+    /// Darkens what is behind it.
+    pub shade: bool,
 }
 
 impl Frame {
     pub fn new(title: impl Into<SharedString>) -> Self {
-        Self { title: title.into(), width: 460., height: None, side: None, closable: true }
+        Self { title: title.into(), width: 460., height: None, side: None, closable: true, shade: true }
     }
 
     pub fn width(self, width: f32) -> Self {
@@ -92,10 +94,17 @@ impl Commander {
         cx: &mut Context<Self>,
         build: impl FnOnce(&mut Window, &mut Context<M>) -> M,
     ) -> Entity<M> {
+        let modal = cx.new(|cx| build(window, cx));
+        self.show_modal(&modal, window, cx);
+        modal
+    }
+
+    /// Shows a dialog that was made before, as it was left.
+    pub fn show_modal<M: Modal>(&mut self, modal: &Entity<M>, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(top), Some(focus)) = (self.modals.last_mut(), window.focused(cx)) {
             top.last_focus = focus;
         }
-        let modal = cx.new(|cx| build(window, cx));
+        let modal = modal.clone();
         let id = modal.entity_id();
         let root = cx.focus_handle();
         let focus = modal.read(cx).initial_focus(cx).unwrap_or_else(|| root.clone());
@@ -115,7 +124,6 @@ impl Commander {
         });
         focus.focus(window, cx);
         cx.notify();
-        modal
     }
 
     pub fn close_modal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
@@ -202,7 +210,7 @@ impl<M: Modal> Render for ModalView<M> {
                     room.width / 2. + px(6.)
                 }),
             })
-            .bg(c.shade)
+            .when(frame.shade, |el| el.bg(c.shade))
             .occlude()
             .on_key_down(cx.listener(Self::key_down))
             // A click beside the fields leaves the focus where it is.

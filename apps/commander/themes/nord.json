@@ -1,0 +1,19 @@
+{
+  "name": "Nord",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#2e3440",
+    "editor.foreground": "#d8dee9",
+    "sideBar.background": "#272c36",
+    "editorGroupHeader.tabsBackground": "#3b4252",
+    "panel.border": "#4c566a",
+    "input.border": "#7b88a1",
+    "descriptionForeground": "#a7b1c2",
+    "focusBorder": "#88c0d0",
+    "list.inactiveSelectionBackground": "#434c5e",
+    "list.highlightForeground": "#d08770",
+    "gitDecoration.addedResourceForeground": "#a3be8c",
+    "editorWarning.foreground": "#ebcb8b",
+    "errorForeground": "#bf616a"
+  }
+}

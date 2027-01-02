@@ -1,22 +1,20 @@
-//! From a plan to its result: check, preview or confirm, run with progress, report, reload. The only
-//! way the app changes files.
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use cmdr_core::{BatchResult, BatchSummary, CoreError, Engine, Entry, OpKind, OpStatus, Plan, PlanReport, Progress};
+//! From a plan to the queue: check, preview or confirm, hand over. The only way the app changes files.
+//! `features/queue.rs` runs the jobs and reports.
+use cmdr_core::{
+    BatchResult, BatchSummary, CoreError, Entry, OpKind, OpStatus, Plan, PlanReport, is_heavy,
+};
 use futures::channel::oneshot;
-use futures::future::{Either, select};
 use gpui::{AppContext, Context, Task, Window};
 
 use crate::app::{Commander, Continuation, Side, journal_error};
+use crate::commands::with_keys;
 use crate::dialogs::ask::AskDialog;
 use crate::dialogs::confirm::ConfirmDialog;
-use crate::dialogs::progress::{Current, ProgressDialog};
 use crate::dialogs::prompt::PromptDialog;
-use crate::dialogs::result::ResultDialog;
+use crate::dialogs::recover::RecoverDialog;
+use crate::features::queue::Job;
 use crate::format::format_date;
-use crate::i18n::{issue_text, t, tf};
+use crate::i18n::{issue_text, pick, t, tf};
 use crate::matching::globs;
 use crate::paths::{dirname, join, nfc};
 use crate::plan::{demo_ai_plan, describe, is_blocked, op, op_name, transfer, user_plan};
@@ -34,6 +32,8 @@ pub struct Submit {
     pub side: Option<Side>,
     /// Runs when the preview is cancelled.
     pub on_cancel: Option<Continuation>,
+    /// What whoever made the plan says about it.
+    pub note: Option<String>,
 }
 
 impl Submit {
@@ -41,8 +41,6 @@ impl Submit {
         Self { preview: true, ..Self::default() }
     }
 }
-
-type Report<'a> = &'a mut dyn FnMut(Progress);
 
 impl Commander {
     /// Checks a plan in the background.
@@ -54,6 +52,17 @@ impl Commander {
         cx.background_spawn(async move { Ok(engine.validate(&plan)) })
     }
 
+    /// Checks a new plan in the background, and notes in it what its files look like now.
+    fn prepare(&self, mut plan: Plan, cx: &mut Context<Self>) -> Task<Result<(Plan, PlanReport), String>> {
+        let Some(engine) = self.engine() else {
+            return Task::ready(Err(t("issue.journal_unavailable")));
+        };
+        cx.background_spawn(async move {
+            let report = engine.prepare(&mut plan);
+            Ok((plan, report))
+        })
+    }
+
     /// The standard flow: checks, asks for approval, runs, reports and reloads the panes.
     pub fn submit(&mut self, plan: Plan, how: Submit, window: &mut Window, cx: &mut Context<Self>) {
         if plan.operations.is_empty() {
@@ -61,13 +70,13 @@ impl Commander {
         }
         // So that a second key press does not submit twice.
         self.busy = true;
-        let report = self.validate(&plan, cx);
+        let prepared = self.prepare(plan, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let report = report.await;
+            let prepared = prepared.await;
             let approved = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                let report = match report {
-                    Ok(report) => report,
+                let (plan, report) = match prepared {
+                    Ok(prepared) => prepared,
                     Err(e) => {
                         this.say(e, true, cx);
                         return None;
@@ -76,7 +85,9 @@ impl Commander {
                 if how.preview {
                     let side = how.side.unwrap_or(this.other());
                     this.active = 1 - side;
-                    this.preview = Some(PlanPreview::new(plan, report, side, how.on_cancel));
+                    let mut preview = PlanPreview::new(plan, report, side, how.on_cancel);
+                    preview.note = how.note;
+                    this.preview = Some(preview);
                     this.focus_main(window, cx);
                     cx.notify();
                     return None;
@@ -101,10 +112,10 @@ impl Commander {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<String>> {
-        let report = self.validate(&plan, cx);
+        let prepared = self.prepare(plan, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let report = match report.await {
-                Ok(report) => report,
+            let (plan, report) = match prepared.await {
+                Ok(prepared) => prepared,
                 Err(e) => return Some(e),
             };
             if let Some(issue) = report.violations.first().or(report.conflicts.first()) {
@@ -197,6 +208,8 @@ impl Commander {
                     return;
                 }
                 this.focus_main(window, cx);
+                this.agent_plan_started(&plan.id);
+                this.keep_for_rule(&plan);
                 this.execute(plan, None, window, cx);
             })
             .ok();
@@ -224,18 +237,24 @@ impl Commander {
 
     // ---- running ----
 
-    /// Runs an approved plan. Private to this file: everything else goes through a check.
+    /// Puts an approved plan in the queue. Private to this file: everything else goes through a check.
     fn execute(&mut self, plan: Plan, focus_name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let names = plan.operations.iter().map(|o| (o.id.clone(), op_name(o).to_string())).collect();
-        let total = plan.operations.len();
-        let work = move |engine: &Engine, report: Report| engine.execute(&plan, report);
-        self.work(t("progress.title"), total, work, names, focus_name, false, window, cx);
+        let job = cx.background_spawn(async move {
+            let heavy = is_heavy(&plan);
+            Job::plan(plan, heavy, names)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let job = job.await;
+            this.update_in(cx, |this, window, cx| this.enqueue(job, focus_name, window, cx)).ok();
+        })
+        .detach();
     }
 
     /// Asks, then takes back a batch from the history.
     pub fn undo(&mut self, batch: BatchSummary, window: &mut Window, cx: &mut Context<Self>) {
         let time = format_date(Some(batch.timestamp_ms));
-        let mut body = tf("undo.body", &[("time", time.into()), ("n", batch.done_count.into())]);
+        let mut body = tf("undo.body", &[("time", time.into()), ("n", batch.undoable_count.into())]);
         if let Some(command) = &batch.command {
             body = format!("{command}\n{body}");
         }
@@ -245,10 +264,66 @@ impl Commander {
                 return;
             }
             this.update_in(cx, |this, window, cx| {
-                let work = move |engine: &Engine, report: Report| engine.undo(&batch.batch_id, report);
-                this.work(t("progress.undo"), 0, work, HashMap::new(), None, true, window, cx);
+                // Asked twice, from the history and with the key.
+                if !this.queue.claimed().contains(&batch.batch_id) {
+                    let job = Job::undo(batch.batch_id, batch.command.as_deref());
+                    this.enqueue(job, None, window, cx);
+                }
             })
             .ok();
+        })
+        .detach();
+    }
+
+    // ---- after the app ended in the middle of a batch ----
+
+    /// Looks for a batch that was cut off. One question at a time: the newest first, the others at
+    /// the next start.
+    pub fn recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine() else { return };
+        let found = cx.background_spawn(async move { engine.recover() });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = found.await;
+            this.update_in(cx, |this, window, cx| match found.map(|all| all.into_iter().next()) {
+                Ok(Some(found)) => {
+                    this.open_modal(window, cx, |_, cx| RecoverDialog::new(found, cx));
+                }
+                Ok(None) => {}
+                Err(e) => this.say(result_error(&e), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows what an interrupted batch has left to do. Cancelling the preview asks again.
+    pub fn resume(&mut self, batch_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine().filter(|_| !self.busy && self.preview.is_none()) else { return };
+        let plan = cx.background_spawn(async move { engine.resume_plan(&batch_id) });
+        cx.spawn_in(window, async move |this, cx| {
+            let plan = plan.await;
+            this.update_in(cx, |this, window, cx| match plan {
+                Ok(mut plan) => {
+                    for o in plan.operations.iter_mut().filter(|o| o.id.ends_with("-incomplete")) {
+                        o.reason = Some(t("recover.incomplete"));
+                    }
+                    let again: Continuation = Box::new(|app, window, cx| app.recover(window, cx));
+                    this.submit(plan, Submit { on_cancel: Some(again), ..Submit::preview() }, window, cx);
+                }
+                Err(e) => this.say(result_error(&e), true, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn leave_interrupted(&mut self, batch_id: String, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine() else { return };
+        let done = cx.background_spawn(async move { engine.dismiss(&batch_id) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = done.await {
+                this.update(cx, |this, cx| this.say(result_error(&e), true, cx)).ok();
+            }
         })
         .detach();
     }
@@ -266,7 +341,10 @@ impl Commander {
         cx.spawn_in(window, async move |this, cx| {
             let history = history.await;
             this.update_in(cx, |this, window, cx| {
-                match history.map(|all| all.into_iter().find(|b| !b.undone)) {
+                // What still runs or is about to be undone is not the last finished operation.
+                let claimed = this.queue.claimed();
+                let last = |b: &BatchSummary| !b.undone && !claimed.contains(&b.batch_id);
+                match history.map(|all| all.into_iter().find(last)) {
                     Err(e) => this.say(e, true, cx),
                     Ok(None) => this.say(t("undo.none"), false, cx),
                     Ok(Some(last)) if !last.undoable => this.say(t("undo.impossible"), true, cx),
@@ -280,105 +358,43 @@ impl Commander {
         .detach();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn work(
-        &mut self,
-        label: String,
-        total: usize,
-        work: impl FnOnce(&Engine, Report) -> Result<BatchResult, CoreError> + Send + 'static,
-        names: HashMap<String, String>,
-        focus_name: Option<String>,
-        undo: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(engine) = self.engine() else {
-            return self.say(t("issue.journal_unavailable"), true, cx);
-        };
-        self.busy = true;
-        cx.notify();
-        let progress = Arc::new(Mutex::new(Current { done: 0, total, current: None }));
-        let shared = progress.clone();
-        let job = cx.background_spawn(async move {
-            work(&engine, &mut |p: Progress| {
-                if let Ok(mut now) = shared.lock() {
-                    *now = Current { done: p.done, total: p.total, current: p.current };
-                }
-            })
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            // Short jobs finish without a dialog flashing up.
-            let wait = cx.background_executor().timer(Duration::from_millis(250));
-            let result = match select(job, wait).await {
-                Either::Left((result, _)) => result,
-                Either::Right((_, job)) => {
-                    let dialog = this.update_in(cx, |this, window, cx| {
-                        this.open_modal(window, cx, |_, cx| ProgressDialog::new(label, progress, cx)).entity_id()
-                    });
-                    let result = job.await;
-                    this.update_in(cx, |this, window, cx| {
-                        if let Ok(dialog) = dialog {
-                            this.close_modal(dialog, window, cx);
-                        }
-                    })
-                    .ok();
-                    result
-                }
-            };
-            let reload = this.update(cx, |this, cx| {
-                this.busy = false;
-                match &result {
-                    Ok(_) if !undo => this.tab_mut().clear_selection(),
-                    Ok(_) => {}
-                    Err(e) => this.say(result_error(e), true, cx),
-                }
-                this.refresh_all(focus_name, cx)
-            });
-            if let Ok(reload) = reload {
-                reload.await;
-            }
-            if let Ok(result) = result {
-                this.update_in(cx, |this, window, cx| this.report(result, names, undo, window, cx)).ok();
-            }
-        })
-        .detach();
-    }
-
-    fn report(
-        &mut self,
-        result: BatchResult,
-        names: HashMap<String, String>,
-        undo: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let count = |status| result.results.iter().filter(|r| r.status == status).count();
-        let (skipped, failed) = (count(OpStatus::Skipped), count(OpStatus::Failed));
-        let mut text = summary(&result);
-        if undo {
-            text = format!("{}: {text}", t("undo.done"));
-        }
-        if result.undoable {
-            text += &format!(" ({})", t("result.undoHint"));
-        } else if !undo {
-            text += &format!(" ({})", t("msg.notUndoable"));
-        }
-        self.say(text, failed > 0, cx);
-        if skipped + failed > 0 {
-            self.open_modal(window, cx, |_, cx| ResultDialog::new(result, names, cx));
-        }
-    }
-
     // ---- file operations ----
 
     /// Copies or moves the targets to the folder shown in the other pane.
     pub fn transfer(&mut self, kind: OpKind, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.tab().targets();
+        let inside = self.tab().archive().is_some();
+        let into = self.has_target() && self.panes[self.other()].tab().archive().is_some();
+        if into && !inside {
+            let text = "압축 파일 안으로는 복사하거나 이동할 수 없습니다. 새 압축 파일은 {archive.pack}로 만듭니다.";
+            let en = "Nothing can be copied or moved into an archive. {archive.pack} makes a new one.";
+            return self.say(with_keys(pick(text, en)), false, cx);
+        }
+        if !items.is_empty() && (!self.has_target() || into) {
+            return self.transfer_to(kind, items, window, cx);
+        }
         // The other pane may show an error over its last good listing; that listing is the target.
         let Some(dir) = self.panes[self.other()].tab().listing.as_ref().map(|l| l.path.clone()) else {
             return self.say(t("msg.nothing"), false, cx);
         };
-        let plan = user_plan(transfer(kind, &items, &dir), describe(kind, &names(&items), Some(&dir)));
+        self.transfer_into(kind, &items, &dir, window, cx);
+    }
+
+    pub fn transfer_into(
+        &mut self,
+        kind: OpKind,
+        items: &[Entry],
+        dir: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = match self.tab().archive() {
+            Some(archive) => {
+                let ops = crate::features::archive::extract(archive, items, dir);
+                user_plan(ops, describe(OpKind::Extract, &names(items), Some(dir)))
+            }
+            None => user_plan(transfer(kind, items, dir), describe(kind, &names(items), Some(dir))),
+        };
         self.submit(plan, Submit { preview: items.len() >= PREVIEW_FROM, ..Submit::default() }, window, cx);
     }
 
@@ -447,14 +463,14 @@ impl Commander {
     }
 }
 
-fn names(items: &[Entry]) -> Vec<&str> {
+pub fn names(items: &[Entry]) -> Vec<&str> {
     items.iter().map(|e| e.name.as_str()).collect()
 }
 
-fn result_error(e: &CoreError) -> String {
+pub fn result_error(e: &CoreError) -> String {
     match e {
         CoreError::Journal(detail) => journal_error(&detail.to_string()),
-        other => other.to_string(),
+        other => crate::i18n::core_error(other),
     }
 }
 

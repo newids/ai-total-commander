@@ -1,0 +1,19 @@
+{
+  "name": "Solarized Light",
+  "type": "light",
+  "colors": {
+    "editor.background": "#fdf6e3",
+    "editor.foreground": "#586e75",
+    "sideBar.background": "#eee8d5",
+    "editorGroupHeader.tabsBackground": "#f5eedb",
+    "panel.border": "#ddd6c1",
+    "input.border": "#93a1a1",
+    "descriptionForeground": "#657b83",
+    "focusBorder": "#268bd2",
+    "list.inactiveSelectionBackground": "#e3e0c8",
+    "list.highlightForeground": "#cb4b16",
+    "gitDecoration.addedResourceForeground": "#859900",
+    "editorWarning.foreground": "#b58900",
+    "errorForeground": "#dc322f"
+  }
+}

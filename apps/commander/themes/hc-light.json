@@ -1,0 +1,26 @@
+{
+  "name": "고대비 밝은 테마 / High Contrast Light",
+  "type": "hcLight",
+  "colors": {
+    "commander.bg": "#ffffff",
+    "commander.panel": "#ffffff",
+    "commander.raised": "#ffffff",
+    "commander.line": "#5f5f5f",
+    "commander.fieldLine": "#000000",
+    "commander.text": "#000000",
+    "commander.dim": "#333333",
+    "commander.accent": "#003a8c",
+    "commander.accentText": "#ffffff",
+    "commander.cursor": "#cfe3ff",
+    "commander.selected": "#ffe9d6",
+    "commander.selectedText": "#7a2600",
+    "commander.ok": "#004d1a",
+    "commander.warn": "#5c3900",
+    "commander.bad": "#8a0000",
+    "commander.shade": "#00000066",
+    "commander.textSelection": "#003a8c4d",
+    "commander.shadow": "#00000060",
+    "commander.scrollTrack": "#e6e6e6",
+    "commander.scrollThumb": "#333333"
+  }
+}

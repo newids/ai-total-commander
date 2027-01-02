@@ -1,0 +1,26 @@
+{
+  "name": "기본 어두운 테마 / Default Dark",
+  "type": "dark",
+  "colors": {
+    "commander.bg": "#121518",
+    "commander.panel": "#1a1e22",
+    "commander.raised": "#22272c",
+    "commander.line": "#333a41",
+    "commander.fieldLine": "#76818d",
+    "commander.text": "#d8dde3",
+    "commander.dim": "#98a3ae",
+    "commander.accent": "#7ab0e0",
+    "commander.accentText": "#10202f",
+    "commander.cursor": "#26384a",
+    "commander.selected": "#33291f",
+    "commander.selectedText": "#efa970",
+    "commander.ok": "#7cc795",
+    "commander.warn": "#e0b060",
+    "commander.bad": "#f19088",
+    "commander.shade": "#00000066",
+    "commander.textSelection": "#7ab0e059",
+    "commander.shadow": "#00000047",
+    "commander.scrollTrack": "#2c2c2c",
+    "commander.scrollThumb": "#9f9f9f"
+  }
+}

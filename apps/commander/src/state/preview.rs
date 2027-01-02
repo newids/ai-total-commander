@@ -38,6 +38,8 @@ pub struct Stats {
     pub moved: usize,
     pub rename: usize,
     pub trash: usize,
+    pub extract: usize,
+    pub pack: usize,
     pub conflicts: usize,
     pub excluded: usize,
 }
@@ -49,6 +51,7 @@ pub struct PlanPreview {
     pub side: Side,
     /// Runs when the person backs out, e.g. to return to the multi-rename dialog.
     pub on_cancel: Option<Continuation>,
+    pub note: Option<String>,
     pub as_tree: bool,
     pub show_existing: bool,
     pub cursor: usize,
@@ -58,6 +61,8 @@ pub struct PlanPreview {
     collapsed: HashSet<String>,
     violations: HashMap<String, Issue>,
     conflicts: HashMap<String, Issue>,
+    /// What makes room, and what takes its place. They are only included together.
+    partners: HashMap<String, String>,
     pub tree: Tree,
     /// Indices into the tree.
     pub rows: Vec<usize>,
@@ -67,9 +72,9 @@ impl PlanPreview {
     pub fn new(plan: Plan, report: PlanReport, side: Side, on_cancel: Option<Continuation>) -> Self {
         let tree = Tree::new(&plan.operations, &[]);
         let mut this = Self {
-            plan,
             side,
             on_cancel,
+            note: None,
             as_tree: true,
             show_existing: false,
             cursor: 0,
@@ -79,6 +84,8 @@ impl PlanPreview {
             collapsed: HashSet::new(),
             violations: issues_by_op(&report.violations),
             conflicts: issues_by_op(&report.conflicts),
+            partners: partners(&plan.operations),
+            plan,
             report,
             tree,
             rows: Vec::new(),
@@ -137,6 +144,8 @@ impl PlanPreview {
                 OpKind::Move => s.moved += 1,
                 OpKind::Rename => s.rename += 1,
                 OpKind::Trash => s.trash += 1,
+                OpKind::Extract => s.extract += 1,
+                OpKind::Pack => s.pack += 1,
             }
         }
         s
@@ -150,7 +159,7 @@ impl PlanPreview {
 
     pub fn can_run(&self) -> bool {
         let s = self.stats();
-        self.open_violations().is_empty() && s.mkdir + s.copy + s.moved + s.rename + s.trash > 0
+        self.open_violations().is_empty() && s.mkdir + s.copy + s.moved + s.rename + s.trash + s.extract + s.pack > 0
     }
 
     pub fn mark(&self, node: &TreeNode) -> Mark {
@@ -178,7 +187,7 @@ impl PlanPreview {
 
     /// The old name, when that differs from what the row already shows.
     pub fn origin(&self, node: &TreeNode) -> Option<&str> {
-        let o = self.op(node)?;
+        let o = self.op(node).filter(|o| !matches!(o.kind, OpKind::Extract | OpKind::Pack))?;
         o.target.as_ref()?;
         let from = basename(o.source.as_deref()?);
         (o.kind == OpKind::Rename || fold(from) != fold(&node.name)).then_some(from)
@@ -226,7 +235,9 @@ impl PlanPreview {
                 open.extend(&nodes[at].children);
             }
         }
+        let partners = |ids: &[String]| ids.iter().filter_map(|id| self.partners.get(id).cloned()).collect::<Vec<_>>();
         if ids.iter().any(|id| !self.excluded.contains(id)) {
+            ids.extend(partners(&ids));
             self.excluded.extend(ids);
         } else {
             let mut up = nodes[start].parent;
@@ -234,6 +245,7 @@ impl PlanPreview {
                 ids.extend(id(at).map(|o| o.id.clone()));
                 up = nodes[at].parent;
             }
+            ids.extend(partners(&ids));
             for id in &ids {
                 self.excluded.remove(id);
             }
@@ -256,13 +268,23 @@ impl PlanPreview {
     }
 }
 
+/// Both ways: an item that goes to the trash, and the one that is put in its place.
+fn partners(ops: &[Operation]) -> HashMap<String, String> {
+    let trashed: HashMap<String, &String> = (ops.iter())
+        .filter(|o| o.kind == OpKind::Trash)
+        .filter_map(|o| Some((fold(o.source.as_deref()?), &o.id)))
+        .collect();
+    let placed = ops.iter().filter_map(|o| Some((*trashed.get(&fold(o.target.as_deref()?))?, &o.id)));
+    placed.flat_map(|(a, b)| [(a.clone(), b.clone()), (b.clone(), a.clone())]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use cmdr_core::{Counts, Risk};
 
     use super::*;
     use crate::plan::tests::entry;
-    use crate::plan::{demo_ai_plan, op_name};
+    use crate::plan::{demo_ai_plan, op, op_name, user_plan};
 
     fn preview(conflict_on: Option<&str>) -> PlanPreview {
         let items = [entry(r"C:\d\a.txt", false), entry(r"C:\d\b.txt", false), entry(r"C:\d\c.pdf", false)];
@@ -272,7 +294,7 @@ mod tests {
             .map(|o| Issue { op_id: Some(o.id.clone()), code: "target_exists".into(), message: String::new() })
             .collect();
         let report =
-            PlanReport { risk: Risk::Medium, violations: vec![], conflicts, counts: Counts::default() };
+            PlanReport { risk: Risk::Medium, reasons: vec![], violations: vec![], conflicts, counts: Counts::default() };
         PlanPreview::new(plan, report, 1, None)
     }
 
@@ -305,6 +327,31 @@ mod tests {
         // The new folder is needed again.
         assert_eq!(p.included().iter().map(op_name).collect::<Vec<_>>(), ["TXT", "a.txt", "PDF", "c.pdf"]);
         assert!(p.can_run());
+    }
+
+    #[test]
+    fn a_replacement_is_excluded_as_a_whole() {
+        let ops = vec![
+            op(OpKind::Trash, Some("/r/a"), None),
+            op(OpKind::Copy, Some("/l/a"), Some("/r/a".into())),
+            op(OpKind::Copy, Some("/l/b"), Some("/r/b".into())),
+        ];
+        let report = PlanReport {
+            risk: Risk::High,
+            reasons: vec![],
+            violations: vec![],
+            conflicts: vec![],
+            counts: Counts::default(),
+        };
+        let mut p = PlanPreview::new(user_plan(ops, String::new()), report, 1, None);
+        assert_eq!(names(&p), ["a", "a", "b"]);
+        for row in [0, 1] {
+            p.move_to(row);
+            p.toggle();
+            assert_eq!(p.included().iter().map(op_name).collect::<Vec<_>>(), ["b"]);
+            p.toggle();
+            assert_eq!(p.included().len(), 3);
+        }
     }
 
     #[test]

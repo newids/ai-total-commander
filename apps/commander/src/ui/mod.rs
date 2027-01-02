@@ -4,4 +4,5 @@ pub mod input;
 pub mod list;
 pub mod modal;
 pub mod picker;
+pub mod scrollbar;
 pub mod widgets;

@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
 use crate::sort::SortKey;
-use crate::theme::Theme;
+use crate::state::ai::AiSettings;
+use crate::state::layout::Layout;
+use crate::theme::{Chosen, Theme};
 
 const FILE: &str = "ui.json";
 
@@ -14,11 +16,16 @@ const FILE: &str = "ui.json";
 pub struct Saved {
     pub lang: Lang,
     pub theme: Theme,
+    pub themes: Chosen,
     pub widths: Widths,
     pub active: usize,
     pub panes: Vec<SavedPane>,
     /// Width and height of the window.
     pub window: Option<(f32, f32)>,
+    pub layout: Layout,
+    pub ai: AiSettings,
+    /// Keys that differ from the built-in ones.
+    pub keys: crate::commands::CustomKeys,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -107,6 +114,9 @@ mod tests {
         assert_eq!(Saved::load(dir.path()), saved);
         std::fs::write(dir.path().join(FILE), r#"{"lang":"en","unknown":1}"#).unwrap();
         assert_eq!(Saved::load(dir.path()).lang, Lang::En);
+        // Someone who had the two panes keeps them.
+        std::fs::write(dir.path().join(FILE), r#"{"layout":{"modular":false,"list2":true}}"#).unwrap();
+        assert!(!Saved::load(dir.path()).layout.modular);
         std::fs::write(dir.path().join(FILE), "{").unwrap();
         assert_eq!(Saved::load(dir.path()), Saved::default());
     }

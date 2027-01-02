@@ -1,7 +1,7 @@
 //! Sizes, dates and counts as text (format.ts).
 use std::sync::LazyLock;
 
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 
 static TZ: LazyLock<TimeZone> = LazyLock::new(TimeZone::system);
 
@@ -28,6 +28,16 @@ fn format_date_in(ms: Option<i64>, tz: &TimeZone) -> String {
     };
     let t = tz.to_datetime(time);
     format!("{}-{:02}-{:02} {:02}:{:02}", t.year(), t.month(), t.day(), t.hour(), t.minute())
+}
+
+/// The day in local time.
+pub fn local_day(ms: i64) -> Option<Date> {
+    Some(TZ.to_datetime(Timestamp::from_millisecond(ms).ok()?).date())
+}
+
+/// The first moment of a day in local time, in milliseconds.
+pub fn day_start(day: Date) -> Option<i64> {
+    Some(day.to_zoned(TZ.clone()).ok()?.timestamp().as_millisecond())
 }
 
 /// 12345 -> "12,345"

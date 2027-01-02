@@ -27,6 +27,14 @@ use state::saved::{Saved, data_dir};
 
 /// The optional argument is the folder to start in.
 fn main() {
+    // The app starts itself like this to read documents; see `state/reader.rs`.
+    let mut args = std::env::args_os().skip(1);
+    match args.next() {
+        Some(arg) if arg == state::reader::ARGUMENT => std::process::exit(state::reader::serve(args.next())),
+        // Agents start it like this; see `features/agents.rs`.
+        Some(arg) if arg == features::agents::ARGUMENT => std::process::exit(features::agents::serve()),
+        _ => {}
+    }
     let start = std::env::args_os().nth(1).and_then(|dir| {
         let dir = std::path::absolute(dir).ok()?;
         Some(dir.to_string_lossy().into_owned())

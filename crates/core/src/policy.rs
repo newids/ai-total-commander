@@ -135,6 +135,11 @@ fn system_dirs() -> Vec<PathBuf> {
     }
 }
 
+/// Whether the fixed blocklist covers a path, by its name. Such items are not shown to a model.
+pub fn is_protected(path: &Path) -> bool {
+    blocked_name(path).is_some()
+}
+
 /// Why a path is on the fixed blocklist, looking at names only.
 fn blocked_name(path: &Path) -> Option<String> {
     for component in path.components() {
@@ -317,15 +322,26 @@ pub fn analyze(plan: &Plan) -> Analysis {
         if op.kind != OpKind::Trash {
             planned.target = check.path(op.target.as_deref(), false, &mut dirs);
         }
+        let archive = matches!(op.kind, OpKind::Extract | OpKind::Pack);
+        if archive {
+            check.items();
+        }
         check.pair(&planned);
         ops.push(planned);
     }
 
     if violations.is_empty() {
         find_conflicts(plan, &mut ops);
+        keep_unreplaced(plan, &mut ops);
     }
+    let reasons = risk_reasons(plan, &ops);
     let report = PlanReport {
-        risk: risk(plan, &ops),
+        risk: match (plan.operations.is_empty(), reasons.is_empty()) {
+            (true, _) => Risk::Low,
+            (_, true) => Risk::Medium,
+            (_, false) => Risk::High,
+        },
+        reasons,
         violations,
         conflicts: ops.iter().filter_map(|p| p.conflict.clone()).collect(),
         counts: count(plan),
@@ -370,7 +386,9 @@ impl OpCheck<'_> {
             return None;
         }
         let raw_path = Path::new(raw);
-        if raw_path.parent().is_none() {
+        // Packing only reads, and the folder may be any.
+        let packs = is_source && self.op.kind == OpKind::Pack;
+        if raw_path.parent().is_none() && !packs {
             self.reject(
                 "root_target",
                 format!("a filesystem root cannot be changed: {raw}"),
@@ -400,7 +418,9 @@ impl OpCheck<'_> {
             self.reject("invalid_name", format!("path is not valid Unicode: {raw}"));
             return None;
         }
-        if resolved.parent().is_none() || (is_source && self.ctx.holds_home(&resolved)) {
+        if (resolved.parent().is_none() && !packs)
+            || (is_source && !packs && self.ctx.holds_home(&resolved))
+        {
             self.reject(
                 "root_target",
                 format!("a filesystem root or the home folder cannot be changed: {raw}"),
@@ -422,6 +442,24 @@ impl OpCheck<'_> {
             }
         }
         Some(resolved)
+    }
+
+    fn items(&mut self) {
+        let items = &self.op.items;
+        let problem = match self.op.kind {
+            _ if self.scopes.is_some() => "only the person may use archives",
+            OpKind::Extract if items.len() != 1 => "one item is extracted at a time",
+            OpKind::Pack if items.is_empty() => "nothing to pack",
+            OpKind::Pack
+                if items.iter().any(|name| {
+                    matches!(name.as_str(), "." | "..") || paths::name_problem(name).is_some()
+                }) =>
+            {
+                "items are names in one folder"
+            }
+            _ => return,
+        };
+        self.reject("invalid_archive_op", problem.into());
     }
 
     fn pair(&mut self, planned: &Planned) {
@@ -447,6 +485,14 @@ impl OpCheck<'_> {
                     format!("cannot place a folder inside itself: {}", target.display()),
                 );
             }
+            OpKind::Pack
+                if (self.op.items.iter()).any(|name| within(target, &source.join(name))) =>
+            {
+                self.reject(
+                    "into_self",
+                    format!("cannot pack a folder into itself: {}", target.display()),
+                );
+            }
             _ => {}
         }
     }
@@ -461,7 +507,12 @@ fn find_conflicts(plan: &Plan, ops: &mut [Planned]) {
             match overlay.find(source) {
                 Found::Missing => conflict = Some(("source_missing", source)),
                 Found::NewDir => {}
-                Found::Real(path) => planned.backing = Some(path),
+                Found::Real(path) => {
+                    if op.source_stat.is_some_and(|seen| !seen.matches(&path)) {
+                        conflict = Some(("changed", source));
+                    }
+                    planned.backing = Some(path);
+                }
             }
         }
         if let Some(target) = &planned.target {
@@ -490,15 +541,36 @@ fn find_conflicts(plan: &Plan, ops: &mut [Planned]) {
                 overlay.add(i, parent, Effect::NewDir);
             }
         }
-        if let Some(source) = planned.source.as_ref().filter(|_| op.kind != OpKind::Copy) {
+        let stays = matches!(op.kind, OpKind::Copy | OpKind::Extract | OpKind::Pack);
+        if let Some(source) = planned.source.as_ref().filter(|_| !stays) {
             overlay.add(i, source, Effect::Removed);
         }
         if let Some(target) = &planned.target {
+            // What comes out of an archive is not known here.
+            let archive = matches!(op.kind, OpKind::Extract | OpKind::Pack);
             let effect = match &planned.source {
-                Some(source) => Effect::ContentOf(source.clone()),
-                None => Effect::NewDir,
+                Some(source) if !archive => Effect::ContentOf(source.clone()),
+                _ => Effect::NewDir,
             };
             overlay.add(i, target, effect);
+        }
+    }
+}
+
+/// An item that is trashed to make room stays if nothing can take its place.
+fn keep_unreplaced(plan: &Plan, ops: &mut [Planned]) {
+    // Whether one of the later operations puts something there.
+    let mut filled: HashMap<PathBuf, bool> = HashMap::new();
+    for (op, planned) in plan.operations.iter().zip(ops.iter_mut()).rev() {
+        if let Some(target) = &planned.target {
+            *filled.entry(key(target)).or_default() |= planned.conflict.is_none();
+        }
+        if let Some(source) = planned.source.as_ref().filter(|_| op.kind == OpKind::Trash)
+            && planned.conflict.is_none()
+            && filled.get(&key(source)) == Some(&false)
+        {
+            let message = source.display().to_string();
+            planned.conflict = Some(issue(Some(op), "not_replaced", message));
         }
     }
 }
@@ -512,24 +584,149 @@ fn count(plan: &Plan) -> Counts {
             OpKind::Move => counts.move_ += 1,
             OpKind::Rename => counts.rename += 1,
             OpKind::Trash => counts.trash += 1,
+            OpKind::Extract => counts.extract += 1,
+            OpKind::Pack => counts.pack += 1,
         }
     }
     counts
 }
 
-fn risk(plan: &Plan, ops: &[Planned]) -> Risk {
-    if plan.operations.is_empty() {
-        return Risk::Low;
-    }
-    let high = plan.operations.len() >= HIGH_RISK_OPS
-        || plan.operations.iter().any(|op| op.kind == OpKind::Trash)
-        || plan.operations.iter().zip(ops).any(|(op, planned)| {
+/// People know what they ask for with a key, so a second question for every copy into a synced folder
+/// would only teach them to agree. What a model or another program proposes is judged more strictly.
+fn risk_reasons(plan: &Plan, ops: &[Planned]) -> Vec<RiskReason> {
+    let mut reasons = Vec::new();
+    let mut add = |reason, applies: bool| {
+        if applies {
+            reasons.push(reason);
+        }
+    };
+    let all = || plan.operations.iter().zip(ops);
+    add(
+        RiskReason::ManyItems,
+        plan.operations.len() >= HIGH_RISK_OPS,
+    );
+    add(
+        RiskReason::Trash,
+        all().any(|(op, _)| op.kind == OpKind::Trash),
+    );
+    add(
+        RiskReason::OtherVolume,
+        all().any(|(op, planned)| {
             op.kind == OpKind::Move
                 && planned
                     .source
                     .as_ref()
                     .zip(planned.target.as_ref())
                     .is_some_and(|(source, target)| !paths::same_volume(source, target))
-        });
-    if high { Risk::High } else { Risk::Medium }
+        }),
+    );
+    if plan.origin != Origin::User {
+        let made: HashSet<PathBuf> = all()
+            .filter(|(op, _)| op.kind == OpKind::Mkdir)
+            .filter_map(|(_, planned)| planned.target.as_deref().map(key))
+            .collect();
+        let nested = |dir: &PathBuf| dir.parent().is_some_and(|parent| made.contains(parent));
+        let moves_folder = |(op, planned): (&Operation, &Planned)| {
+            op.kind == OpKind::Move
+                && planned
+                    .source
+                    .as_deref()
+                    .is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+        };
+        add(
+            RiskReason::Structure,
+            made.iter().any(nested) || all().any(moves_folder),
+        );
+        let synced = SyncedFolders::new();
+        add(
+            RiskReason::Synced,
+            ops.iter()
+                .flat_map(|planned| [&planned.source, &planned.target])
+                .flatten()
+                .any(|path| synced.contain(path)),
+        );
+    }
+    reasons
+}
+
+/// The folders that OneDrive, Dropbox, iCloud and Google Drive use unless told otherwise. One that
+/// was put somewhere else is only known for OneDrive on Windows.
+struct SyncedFolders {
+    home: Option<PathBuf>,
+    named: Vec<PathBuf>,
+}
+
+impl SyncedFolders {
+    fn new() -> Self {
+        let real = |p: PathBuf| paths::canonicalize(&p).unwrap_or(p);
+        let named = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"];
+        Self {
+            home: std::env::home_dir().filter(|h| h.is_absolute()).map(real),
+            named: named
+                .iter()
+                .filter_map(std::env::var_os)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.parent().is_some())
+                .map(real)
+                .collect(),
+        }
+    }
+
+    fn contain(&self, path: &Path) -> bool {
+        if self.named.iter().any(|dir| within(path, dir)) {
+            return true;
+        }
+        let Some(home) = &self.home else { return false };
+        let (path, home) = (key(path), key(home));
+        let Ok(rest) = path.strip_prefix(&home) else {
+            return false;
+        };
+        let mut parts = rest
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+        let first = parts.next().unwrap_or_default();
+        match first.as_str() {
+            "icloud drive" | "iclouddrive" | "google drive" | "googledrive" => true,
+            "library" => matches!(
+                parts.next().as_deref(),
+                Some("cloudstorage" | "mobile documents")
+            ),
+            // "OneDrive - Company", "Dropbox (Personal)"
+            _ => ["onedrive", "dropbox"].iter().any(|name| {
+                first
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '-', '(']))
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synced_folders() {
+        let root = if cfg!(windows) { r"C:\" } else { "/" };
+        let home = Path::new(root).join("u").join("me");
+        let synced = SyncedFolders {
+            home: Some(home.clone()),
+            named: vec![Path::new(root).join("work").join("Cloud")],
+        };
+        for path in [
+            "OneDrive/a",
+            "OneDrive - Company/a",
+            "Dropbox (Personal)/a",
+            "Library/CloudStorage/x/a",
+            "iCloudDrive",
+            "Google Drive/b",
+        ] {
+            assert!(synced.contain(&home.join(path)), "{path}");
+        }
+        for path in ["Documents/OneDrive/a", "onedrives/a", "Library/x", "a", ""] {
+            assert!(!synced.contain(&home.join(path)), "{path}");
+        }
+        assert!(synced.contain(&Path::new(root).join("work").join("Cloud").join("a")));
+        assert!(!synced.contain(&Path::new(root).join("OneDrive")));
+    }
 }

@@ -32,10 +32,27 @@ impl ListState {
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
     }
 
+    /// Scrolls so that there are rows on both sides, unless the row is shown already.
+    pub fn reveal_centered(&self, ix: usize) {
+        self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+    }
+
     /// How far PageUp and PageDown move.
     pub fn page_rows(&self) -> usize {
+        self.page_rows_of(ROW)
+    }
+
+    /// The same for rows of another height.
+    pub fn page_rows_of(&self, row: Pixels) -> usize {
         let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-        ((height / ROW).floor() as usize).saturating_sub(1).max(1)
+        ((height / row).floor() as usize).saturating_sub(1).max(1)
+    }
+
+    /// Scrolls without a cursor, by rows.
+    pub fn scroll_by(&self, rows: isize) {
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let y = handle.offset().y - ROW * rows as f32;
+        handle.set_offset(point(px(0.), y.clamp(-handle.max_offset().y, px(0.))));
     }
 
     /// Scrollbar track, and top and height of the thumb in it. None while everything fits.
