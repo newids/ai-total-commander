@@ -337,8 +337,11 @@ fn log_keeps_the_newest() {
 
 // ---- tidying ----
 
+/// Next to the test binary: on macOS the temp folder of the system is below /var, which the policy
+/// refuses.
 fn folder(names: &[&str]) -> (tempfile::TempDir, Vec<Entry>) {
-    let dir = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let dir = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
     for name in names {
         match name.strip_suffix('/') {
             Some(name) => std::fs::create_dir(dir.path().join(name)).unwrap(),
