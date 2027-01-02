@@ -19,6 +19,8 @@ pub struct PickItem {
 }
 
 type Search = Box<dyn Fn(&str) -> Vec<PickItem>>;
+/// Called with the item under the cursor.
+type Moved = Box<dyn Fn(&str, &mut Commander, &mut Context<Commander>)>;
 type Pick = Box<dyn Fn(&str, &mut Commander, &mut Window, &mut Context<Commander>)>;
 
 pub struct Picker {
@@ -28,6 +30,7 @@ pub struct Picker {
     input: Entity<TextInput>,
     search: Search,
     pick: Pick,
+    moved: Option<Moved>,
     items: Vec<PickItem>,
     index: usize,
     scroll: ScrollHandle,
@@ -60,6 +63,7 @@ impl Picker {
             items: search(""),
             search: Box::new(search),
             pick: Box::new(pick),
+            moved: None,
             index: 0,
             scroll: ScrollHandle::new(),
             _changed: changed,
@@ -71,8 +75,27 @@ impl Picker {
         Self { side: Some(side), width, ..self }
     }
 
+    pub fn wide(self, width: f32) -> Self {
+        Self { width, ..self }
+    }
+
+    /// Starts at an item.
+    pub fn at(mut self, id: &str) -> Self {
+        self.index = self.items.iter().position(|item| item.id == id).unwrap_or(0);
+        self.scroll.scroll_to_item(self.index);
+        self
+    }
+
+    /// Shows the item under the cursor in the app, which is not darkened for it.
+    pub fn on_move(self, moved: impl Fn(&str, &mut Commander, &mut Context<Commander>) + 'static) -> Self {
+        Self { moved: Some(Box::new(moved)), ..self }
+    }
+
     fn go(&mut self, index: usize, cx: &mut Context<Self>) {
         self.index = index;
+        if let (Some(moved), Some(item)) = (&self.moved, self.items.get(index)) {
+            Commander::handle(cx).update(cx, |app, cx| moved(&item.id, app, cx));
+        }
         self.scroll.scroll_to_item(index);
         cx.notify();
     }
@@ -96,7 +119,7 @@ impl EventEmitter<DismissEvent> for Picker {}
 
 impl Modal for Picker {
     fn frame(&self, _: &App) -> Frame {
-        Frame { side: self.side, ..Frame::new(self.title.clone()).width(self.width) }
+        Frame { side: self.side, shade: self.moved.is_none(), ..Frame::new(self.title.clone()).width(self.width) }
     }
 
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {

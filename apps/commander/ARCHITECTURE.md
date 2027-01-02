@@ -14,7 +14,8 @@ follows the Svelte app in `apps/desktop/src`.
 | `views/` | Drawing of the main window |
 | `state/` | `tab` (listing, sort, filter, selection), `preview` (plan preview), `saved` (settings), `layout`, `tree`, `file_preview` |
 | `plan.rs`, `paths.rs`, `matching.rs`, `sort.rs`, `format.rs` | Logic without a window, unit tested |
-| `i18n.rs`, `theme.rs`, `icons.rs` | Texts, colours, icons |
+| `i18n.rs`, `icons.rs` | Texts, icons |
+| `theme.rs`, `theme/load.rs`, `../themes/*.json` | The palette in use; reading colour themes; the built-in ones |
 
 Settings (`ui.json`) and the journal are in `dev.commanderai.gpui` in the user's application data
 folder. `COMMANDER_DATA_DIR` overrides that for tests.
@@ -39,10 +40,41 @@ are as before.
 - In the tree view a tab's entries include those of opened folders, so `targets()` may span folders.
   A feature that needs one folder calls `one_folder`.
 
+## Colour themes
+
+A theme is a VS Code colour theme file. `theme/load.rs` maps its keys to the twenty colours of
+`Palette`, derives what is missing and corrects what would be unreadable; keys `commander.*` are
+exact. The settings hold one theme for light and one for dark (`themes`) and which is due (`theme`).
+`Commander::apply_theme` is the only place that changes the palette; `theme_try` is the theme under
+the cursor of the dialog. User files are in `themes` in the data folder, read again when the window
+becomes active. A test checks the contrast of every built-in theme.
+
+## AI
+
+`crates/ai` has no window and no access to files beyond checking which folders exist.
+
+- `address.rs`: where a request may go. https, or http on this computer and the local network; a key
+  never over http to another computer; offline mode means this computer only. `Client` checks this
+  for every request.
+- `client.rs`, `wire.rs`: one blocking call for all providers: streaming, cancelling, two retries for
+  429 and 5xx, no redirects. Plain HTTP and not the SDKs of the providers, so that these rules hold
+  for all of them in one place.
+- `keys.rs`: the credential store of the system. A key belongs to an origin, so changing the address
+  never sends it elsewhere.
+- `tidy.rs`: the one task so far. Items are numbered, and the answer refers to the numbers. It
+  becomes a plan with origin `Ai` whose scope is the open folders; the engine checks it like any other.
+- `log.rs`: what was sent when, without contents.
+
+In the app: `state/ai.rs` (settings, error texts), `features/ai.rs` (the flow), `dialogs/ai_settings.rs`,
+`dialogs/ai_send.rs` (consent, waiting). No model is built in as a default: the person picks one from
+the list of the provider. To add a task, build a `Request` with a schema, turn the answer into a
+`Plan`, and go through `ConsentDialog` and `submit`. Nothing may be sent without the first or change
+files without the second.
+
 ## Features
 
 A feature owns its file in `src/features/` and exports `COMMANDS`. The registry already includes
-all four files; the keys, the F-key bar, the command line and the palette read the registry.
+all of them; the keys, the F-key bar, the command line and the palette read the registry.
 
 ```rust
 pub const COMMANDS: &[Command] =
@@ -52,7 +84,7 @@ fn open(app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>) {
 ```
 
 `.list()`: only while the file list has the focus. `.safe()`: also during a plan preview. `.dev()`:
-found only by typing. To add a fifth feature, add its module to `features/mod.rs` and its `COMMANDS`
+found only by typing. To add a feature, add its module to `features/mod.rs` and its `COMMANDS`
 to the list in `commands.rs`.
 
 ### What `Commander` offers
@@ -62,7 +94,7 @@ to the list in `commands.rs`.
 - `say(text, bad, cx)` writes to the status line. `cursor_to(name, cx)`.
 - `refresh(side, focus_name, cx)`, `refresh_all(focus_name, cx)`, `load(side, path, focus_name, cx)`
   return tasks: `.detach()` or await them, because dropping one cancels it.
-- `submit(plan, Submit { preview, side, on_cancel }, window, cx)` runs a plan through the standard
+- `submit(plan, Submit { preview, side, on_cancel, note }, window, cx)` runs a plan through the standard
   flow: validate, preview or confirm, execute with progress, report, reload. Build plans with
   `plan::{op, user_plan, describe}`.
 - `validate(&plan, cx)`, `history(limit, cx)`, `undo(batch, window, cx)`, `ask(...)`.

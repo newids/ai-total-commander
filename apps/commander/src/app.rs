@@ -7,7 +7,7 @@ use std::time::Duration;
 use cmdr_core::{Engine, Entry, home_dir, list_dir, roots};
 use gpui::{
     App, Context, Entity, FocusHandle, Global, KeyDownEvent, Pixels, Subscription, Task, Window,
-    prelude::*, px,
+    WindowAppearance, prelude::*, px,
 };
 
 use crate::commands::{self, by_chord};
@@ -17,11 +17,12 @@ use crate::keymap::chord_of;
 use crate::matching::fuzzy;
 use crate::paths::{basename, dirname, resolve_path, split_ext};
 use crate::sort::{SortKey, sort_entries};
+use crate::state::ai::AiSettings;
 use crate::state::layout::{Edge, Layout, active_list};
 use crate::state::preview::PlanPreview;
 use crate::state::saved::{Saved, SavedPane, SavedTab, Widths};
 use crate::state::tab::{Load, Message, Pane, Tab};
-use crate::theme::{self, Theme};
+use crate::theme::{self, Chosen, Theme};
 use crate::ui::input::{InputChanged, TextInput};
 use crate::ui::modal::OpenModal;
 use crate::ui::picker::{PickItem, Picker};
@@ -50,6 +51,14 @@ pub struct Commander {
     pub modals: Vec<OpenModal>,
     pub widths: Widths,
     pub theme: Theme,
+    pub themes: Chosen,
+    /// A theme being looked at in the theme dialog.
+    pub theme_try: Option<String>,
+    /// Light or dark, as the system asks for.
+    appearance: WindowAppearance,
+    pub ai: AiSettings,
+    /// API keys. Read from the system only for a request or in the settings.
+    pub keys: cmdr_ai::Keys,
     pub home: String,
     /// The keyboard focus of the file lists. Being text fields, they accept input-method text from
     /// the first letter on.
@@ -67,7 +76,7 @@ pub struct Commander {
     pub layout: Layout,
     pub panels: Panels,
     engine: Option<Arc<Engine>>,
-    data_dir: PathBuf,
+    pub data_dir: PathBuf,
     saved: Saved,
     save_later: Task<()>,
     window_size: Option<(f32, f32)>,
@@ -95,7 +104,6 @@ impl Commander {
     ) -> Self {
         cx.set_global(AppHandle(cx.entity()));
         i18n::set_lang(saved.lang);
-        theme::apply(saved.theme, window.appearance());
 
         let home = home_dir();
         let active = if saved.layout.linked { 0 } else { saved.active.min(1) };
@@ -134,7 +142,14 @@ impl Commander {
             })
             .collect();
         subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
-            this.set_theme(this.theme, window, cx);
+            this.appearance = window.appearance();
+            this.apply_theme(cx);
+        }));
+        // A theme file may have been edited in another window.
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && theme::is_user(this.theme_id()) {
+                this.apply_theme(cx);
+            }
         }));
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
             let size = window.window_bounds().get_bounds().size;
@@ -158,6 +173,11 @@ impl Commander {
             modals: Vec::new(),
             widths: saved.widths,
             theme: saved.theme,
+            themes: saved.themes.clone(),
+            theme_try: None,
+            appearance: window.appearance(),
+            ai: saved.ai.clone(),
+            keys: cmdr_ai::Keys::default(),
             home,
             list_inputs,
             cmdline: cx.new(|cx| TextInput::new("cmdline.label", "cmdline.placeholder", window, cx)),
@@ -176,6 +196,7 @@ impl Commander {
             next_tab,
             _subscriptions: subscriptions,
         };
+        this.apply_theme(cx);
         if this.layout.linked {
             this.park();
         }
@@ -210,6 +231,8 @@ impl Commander {
         Saved {
             lang: i18n::lang(),
             theme: self.theme,
+            themes: self.themes.clone(),
+            ai: self.ai.clone(),
             widths: self.widths,
             active: self.active,
             panes: vec![pane(&self.panes[0]), pane(self.panels.parked.as_ref().unwrap_or(&self.panes[1]))],
@@ -230,9 +253,27 @@ impl Commander {
         });
     }
 
-    pub fn set_theme(&mut self, theme: Theme, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         self.theme = theme;
-        theme::apply(theme, window.appearance());
+        self.apply_theme(cx);
+    }
+
+    /// Whether the dark one of the two chosen themes is due.
+    pub fn is_dark(&self) -> bool {
+        theme::is_dark(self.theme, self.appearance)
+    }
+
+    pub fn theme_id(&self) -> &str {
+        let chosen = if self.is_dark() { &self.themes.dark } else { &self.themes.light };
+        self.theme_try.as_ref().unwrap_or(chosen)
+    }
+
+    /// Puts the settings on the screen.
+    pub fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = theme::apply(self.theme_id(), self.is_dark(), &self.data_dir) {
+            self.say(tf("theme.problem", &[("e", e.into())]), true, cx);
+        }
+        cx.refresh_windows();
         cx.notify();
     }
 
@@ -637,9 +678,10 @@ impl Commander {
         }
         let word = typed.split(char::is_whitespace).next().unwrap_or_default();
         let cd = word.eq_ignore_ascii_case("cd").then(|| typed[word.len()..].trim());
+        let ask = word.eq_ignore_ascii_case("ai").then(|| typed[word.len()..].trim().to_string());
         // Nothing shows the match before it runs, so no loose matches.
         let found = commands::search(&typed, true);
-        if run && cd.is_none() && found.is_empty() {
+        if run && cd.is_none() && ask.is_none() && found.is_empty() {
             return self.say(tf("cmdline.unknown", &[("q", typed.into())]), true, cx);
         }
         self.cmdline.update(cx, |input, cx| input.set_text("", 0..0, cx));
@@ -649,7 +691,12 @@ impl Commander {
             Some(_) if self.preview.is_some() => self.say(t("plan.busy"), false, cx),
             Some(path) if !self.busy => self.cd(path, cx),
             Some(_) => {}
-            None => self.run(found[0].id, window, cx),
+            None => match ask {
+                Some(_) if self.preview.is_some() => self.say(t("plan.busy"), false, cx),
+                Some(request) if !self.busy => self.ask_ai(&request, window, cx),
+                Some(_) => {}
+                None => self.run(found[0].id, window, cx),
+            },
         }
     }
 

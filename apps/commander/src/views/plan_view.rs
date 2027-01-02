@@ -339,6 +339,7 @@ impl Commander {
                 .children(preview.plan.command.as_ref().map(|command| {
                     cut(format!("{}: {command}", t("plan.command"))).text_color(c.dim)
                 }))
+                .children(preview.note.as_ref().map(|note| div().child(note.clone())))
                 .children(blocked)
                 .child(
                     line()

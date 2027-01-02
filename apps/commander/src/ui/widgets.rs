@@ -1,6 +1,6 @@
 //! Buttons, fields and other small parts, styled like app.css.
 use gpui::{
-    App, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, Role, SharedString, Stateful, Window,
+    AnyView, App, Div, Entity, Context, FocusHandle, KeyDownEvent, MouseButton, Role, SharedString, Stateful, Window,
     div, prelude::*, px,
 };
 
@@ -169,4 +169,30 @@ pub fn field(input: &Entity<TextInput>, window: &Window, cx: &App) -> Div {
 /// One line that ends in "…" when it does not fit.
 pub fn cut(text: impl Into<SharedString>) -> Div {
     div().min_w_0().truncate().child(text.into())
+}
+
+/// For `.tooltip(tip("…"))` at the bottom of the window. The room around the text makes GPUI show it
+/// above the pointer, clear of the buttons beside it.
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let c = theme();
+        let text = div()
+            .px(px(8.))
+            .py(px(4.))
+            .bg(c.raised)
+            .text_color(c.text)
+            .text_size(px(12.))
+            .border_1()
+            .border_color(c.field_line)
+            .rounded(px(4.))
+            .child(self.0.clone());
+        div().pt(px(30.)).pb(px(18.)).child(text)
+    }
 }

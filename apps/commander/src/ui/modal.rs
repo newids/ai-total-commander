@@ -23,11 +23,13 @@ pub struct Frame {
     pub side: Option<Side>,
     /// Escape and the close button work.
     pub closable: bool,
+    /// Darkens what is behind it.
+    pub shade: bool,
 }
 
 impl Frame {
     pub fn new(title: impl Into<SharedString>) -> Self {
-        Self { title: title.into(), width: 460., height: None, side: None, closable: true }
+        Self { title: title.into(), width: 460., height: None, side: None, closable: true, shade: true }
     }
 
     pub fn width(self, width: f32) -> Self {
@@ -202,7 +204,7 @@ impl<M: Modal> Render for ModalView<M> {
                     room.width / 2. + px(6.)
                 }),
             })
-            .bg(c.shade)
+            .when(frame.shade, |el| el.bg(c.shade))
             .occlude()
             .on_key_down(cx.listener(Self::key_down))
             // A click beside the fields leaves the focus where it is.

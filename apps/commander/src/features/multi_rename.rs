@@ -63,7 +63,7 @@ fn preview(
     let reopen = move |app: &mut Commander, window: &mut Window, cx: &mut Context<Commander>| {
         show(app, batch, window, cx);
     };
-    app.submit(plan, Submit { preview: true, side, on_cancel: Some(Box::new(reopen)) }, window, cx);
+    app.submit(plan, Submit { side, on_cancel: Some(Box::new(reopen)), ..Submit::preview() }, window, cx);
 }
 
 // ---- the names ----

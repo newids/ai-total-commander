@@ -11,6 +11,7 @@ name = "CommanderAI"
 path = "src/main.rs"
 
 [dependencies]
+cmdr-ai = { path = "../../crates/ai" }
 cmdr-core = { path = "../../crates/core" }
 futures = "0.3"
 gpui = { version = "0.3.0", default-features = false, features = ["windows-manifest"] }

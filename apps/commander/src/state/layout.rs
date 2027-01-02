@@ -118,6 +118,18 @@ impl Layout {
         };
     }
 
+    /// The preset in use, if the main area matches one.
+    pub fn preset(&self) -> Option<u8> {
+        match (self.list1, self.list2, self.preview) {
+            _ if !self.modular => None,
+            (true, false, false) => Some(1),
+            (true, true, false) => Some(2),
+            (true, false, true) => Some(3),
+            (false, false, true) => Some(4),
+            _ => None,
+        }
+    }
+
     /// `plan`: a plan is being previewed, which takes both lists. `selected`: something is selected,
     /// so the properties open if there is room.
     pub fn shown(&self, window: f32, plan: bool, selected: bool, forced: Forced) -> Shown {

@@ -177,6 +177,8 @@ impl Commander {
             self.panels.before = Some(now);
         }
         self.layout.set_preset(n);
+        // Asked for by name, so it opens in a narrow window too.
+        self.panels.forced.preview = n == 3;
         self.arrange(window, cx);
     }
 

@@ -135,6 +135,11 @@ fn system_dirs() -> Vec<PathBuf> {
     }
 }
 
+/// Whether the fixed blocklist covers a path, by its name. Such items are not shown to a model.
+pub fn is_protected(path: &Path) -> bool {
+    blocked_name(path).is_some()
+}
+
 /// Why a path is on the fixed blocklist, looking at names only.
 fn blocked_name(path: &Path) -> Option<String> {
     for component in path.components() {

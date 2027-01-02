@@ -1,0 +1,26 @@
+{
+  "name": "고대비 어두운 테마 / High Contrast Dark",
+  "type": "hcDark",
+  "colors": {
+    "commander.bg": "#000000",
+    "commander.panel": "#000000",
+    "commander.raised": "#000000",
+    "commander.line": "#8a8a8a",
+    "commander.fieldLine": "#ffffff",
+    "commander.text": "#ffffff",
+    "commander.dim": "#d6d6d6",
+    "commander.accent": "#ffd500",
+    "commander.accentText": "#000000",
+    "commander.cursor": "#00305c",
+    "commander.selected": "#3a2600",
+    "commander.selectedText": "#ffb366",
+    "commander.ok": "#7dff9b",
+    "commander.warn": "#ffe066",
+    "commander.bad": "#ff9c94",
+    "commander.shade": "#00000099",
+    "commander.textSelection": "#ffd50066",
+    "commander.shadow": "#00000080",
+    "commander.scrollTrack": "#1c1c1c",
+    "commander.scrollThumb": "#ffffff"
+  }
+}

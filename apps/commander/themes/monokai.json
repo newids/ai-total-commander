@@ -1,0 +1,19 @@
+{
+  "name": "Monokai",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#272822",
+    "editor.foreground": "#f8f8f2",
+    "sideBar.background": "#1e1f1c",
+    "editorGroupHeader.tabsBackground": "#32332b",
+    "panel.border": "#49483e",
+    "input.border": "#8a8672",
+    "descriptionForeground": "#b5b19c",
+    "focusBorder": "#66d9ef",
+    "list.inactiveSelectionBackground": "#49483e",
+    "list.highlightForeground": "#fd971f",
+    "gitDecoration.addedResourceForeground": "#a6e22e",
+    "editorWarning.foreground": "#e6db74",
+    "errorForeground": "#f92672"
+  }
+}

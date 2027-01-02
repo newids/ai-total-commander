@@ -1,0 +1,26 @@
+{
+  "name": "기본 밝은 테마 / Default Light",
+  "type": "light",
+  "colors": {
+    "commander.bg": "#e9ecef",
+    "commander.panel": "#ffffff",
+    "commander.raised": "#f5f6f8",
+    "commander.line": "#cdd3da",
+    "commander.fieldLine": "#7d8894",
+    "commander.text": "#1a1f25",
+    "commander.dim": "#56616d",
+    "commander.accent": "#1c5d99",
+    "commander.accentText": "#ffffff",
+    "commander.cursor": "#dbe8f4",
+    "commander.selected": "#fbeee4",
+    "commander.selectedText": "#98380a",
+    "commander.ok": "#1f6b3a",
+    "commander.warn": "#875400",
+    "commander.bad": "#b3261e",
+    "commander.shade": "#141a2142",
+    "commander.textSelection": "#1c5d9947",
+    "commander.shadow": "#00000047",
+    "commander.scrollTrack": "#f0f0f0",
+    "commander.scrollThumb": "#8b8b8b"
+  }
+}

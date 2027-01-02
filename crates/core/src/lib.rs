@@ -18,4 +18,5 @@ pub use cancel::Cancel;
 pub use engine::Engine;
 pub use error::CoreError;
 pub use listing::{home_dir, list_dir, read_text_preview, roots};
+pub use policy::is_protected;
 pub use types::*;

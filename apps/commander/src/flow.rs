@@ -37,6 +37,8 @@ pub struct Submit {
     pub side: Option<Side>,
     /// Runs when the preview is cancelled.
     pub on_cancel: Option<Continuation>,
+    /// What whoever made the plan says about it.
+    pub note: Option<String>,
 }
 
 impl Submit {
@@ -90,7 +92,9 @@ impl Commander {
                 if how.preview {
                     let side = how.side.unwrap_or(this.other());
                     this.active = 1 - side;
-                    this.preview = Some(PlanPreview::new(plan, report, side, how.on_cancel));
+                    let mut preview = PlanPreview::new(plan, report, side, how.on_cancel);
+                    preview.note = how.note;
+                    this.preview = Some(preview);
                     this.focus_main(window, cx);
                     cx.notify();
                     return None;

@@ -49,6 +49,7 @@ pub struct PlanPreview {
     pub side: Side,
     /// Runs when the person backs out, e.g. to return to the multi-rename dialog.
     pub on_cancel: Option<Continuation>,
+    pub note: Option<String>,
     pub as_tree: bool,
     pub show_existing: bool,
     pub cursor: usize,
@@ -70,6 +71,7 @@ impl PlanPreview {
             plan,
             side,
             on_cancel,
+            note: None,
             as_tree: true,
             show_existing: false,
             cursor: 0,

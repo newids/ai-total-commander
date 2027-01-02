@@ -176,16 +176,16 @@ const VIEW: &[Command] = &[
         |app, _, cx| app.switch_language(cx),
     )
     .safe(),
-    Command::new("view.themeSystem", ("테마: 시스템 설정", "Theme: follow system"), &[], |app, w, cx| {
-        app.set_theme(Theme::System, w, cx);
+    Command::new("view.themeSystem", ("테마: 시스템 설정", "Theme: follow system"), &[], |app, _, cx| {
+        app.set_theme(Theme::System, cx);
     })
     .safe(),
-    Command::new("view.themeLight", ("테마: 밝게", "Theme: light"), &[], |app, w, cx| {
-        app.set_theme(Theme::Light, w, cx);
+    Command::new("view.themeLight", ("테마: 밝게", "Theme: light"), &[], |app, _, cx| {
+        app.set_theme(Theme::Light, cx);
     })
     .safe(),
-    Command::new("view.themeDark", ("테마: 어둡게", "Theme: dark"), &[], |app, w, cx| {
-        app.set_theme(Theme::Dark, w, cx);
+    Command::new("view.themeDark", ("테마: 어둡게", "Theme: dark"), &[], |app, _, cx| {
+        app.set_theme(Theme::Dark, cx);
     })
     .safe(),
     Command::new("dev.aiDemo", ("Demo: AI 정리 계획", "Demo: AI tidy-up plan"), &[], |app, w, cx| {
@@ -217,9 +217,21 @@ fn page(app: &mut Commander, direction: isize) {
 
 /// In the order the palette shows them.
 static ALL: LazyLock<Vec<&Command>> = LazyLock::new(|| {
-    use features::{history, layout, multi_rename, palette, viewer};
-    let groups =
-        [viewer::COMMANDS, TRANSFER, multi_rename::COMMANDS, EDIT, history::COMMANDS, REST, palette::COMMANDS, layout::COMMANDS, VIEW];
+    use features::{ai, history, layout, multi_rename, palette, settings, themes, viewer};
+    let groups = [
+        viewer::COMMANDS,
+        TRANSFER,
+        multi_rename::COMMANDS,
+        EDIT,
+        history::COMMANDS,
+        ai::COMMANDS,
+        REST,
+        palette::COMMANDS,
+        settings::COMMANDS,
+        layout::COMMANDS,
+        themes::COMMANDS,
+        VIEW,
+    ];
     groups.into_iter().flatten().collect()
 });
 
